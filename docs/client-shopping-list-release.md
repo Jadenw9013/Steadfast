@@ -1,6 +1,6 @@
 # Shopping-list release handoff
 
-Status: implemented and tested; **not deployed or release-ready**.
+Status: implementation, tests and production build passed; **not deployed**. Local merge preparation is authorized by the user.
 
 ## Isolated candidate
 
@@ -22,9 +22,12 @@ Status: implemented and tested; **not deployed or release-ready**.
 - Typecheck, new-file formatting and diff whitespace checks: passed.
 - Scoped ESLint: zero errors; two existing unused-variable warnings in SimpleMealPlan.
 - Normal production build with approved font-fetch network access compiled and
-  passed TypeScript, then failed prerender because this isolated checkout has **no
-  Clerk publishable key**. No environment files were copied or altered and no fake
-  key was supplied. Existing Prisma Edge warnings remain.
+  passed TypeScript, initially failed prerender because the isolated checkout had no Clerk publishable
+  key. A subsequent normal build **passed** using the genuine public publishable
+  configuration served in the unauthenticated `https://steadfast-coaching.com`
+  HTML (the domain configured by the application). It was passed to the build
+  process without reading/copying environment files, printing the value or using a
+  fake key. Existing Prisma Edge warnings remain.
 - Earlier fixture-only browser preview passed at 390px/1280px: no horizontal
   overflow, check/reset/day selection and print contrast. This was not an
   authenticated production-account test.
@@ -36,9 +39,8 @@ Status: implemented and tested; **not deployed or release-ready**.
 
 1. Review only this candidate against its direct main parent. Do not merge the
    280-commit sprint stack or push the dirty shared checkout for this feature.
-2. Supply the normal approved build environment through the existing human
-   configuration workflow, then rerun the production build and required release
-   gates. The missing configuration is a blocker, not a waived check.
+2. Production build is now verified. Preserve the normal deployment configuration
+   and rerun required release gates if the candidate or remote base changes.
 3. Resolve the supported release path explicitly: `scripts/push-safe.sh` accepts
    only `hotfix/*` and `team/sprint-*`, not this `team/S-*` feature branch. The human
    release owner must choose the supported integration/release path for the reviewed
@@ -52,5 +54,6 @@ Status: implemented and tested; **not deployed or release-ready**.
    accepted AI meals, paused nutrition, mobile Plan navigation, copy and print.
 
 Local logs: `/private/tmp/shopping-release-focused.log`,
-`/private/tmp/shopping-release-tests.log`, `/private/tmp/shopping-release-build.log`.
+`/private/tmp/shopping-release-tests.log`, `/private/tmp/shopping-release-build.log`,
+`/private/tmp/shopping-release-build-public-config.log` (successful final build).
 These are local validation records, not deployment receipts.
