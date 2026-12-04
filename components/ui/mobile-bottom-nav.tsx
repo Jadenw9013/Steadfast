@@ -138,6 +138,7 @@ export function MobileBottomNav({
             : clientItemsNoCoach;
 
     function isActive(href: string) {
+        if (href === "/client/plan" && pathname === "/client/shopping-list") return true;
         if (href === "/client" && pathname === "/client") return true;
         if (href === "/coach/dashboard" && (pathname === "/coach/dashboard" || pathname.startsWith("/coach/clients"))) return true;
         if (href !== "/client" && href !== "/coach/dashboard" && pathname.startsWith(href)) return true;

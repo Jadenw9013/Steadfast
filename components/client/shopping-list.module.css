@@ -1,0 +1,18 @@
+@media print {
+  .list {
+    background: white !important;
+    color: #111 !important;
+    padding: 16px;
+  }
+
+  .list * {
+    background: transparent !important;
+    color: #111 !important;
+    border-color: #ccc !important;
+    box-shadow: none !important;
+  }
+
+  .list li {
+    break-inside: avoid;
+  }
+}

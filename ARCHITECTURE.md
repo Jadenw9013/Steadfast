@@ -1242,3 +1242,12 @@ pnpm test                  # Unit tests
 pnpm run test:smoke        # Smoke tests
 pnpm exec playwright test  # E2E tests
 ```
+
+### Client shopping list
+
+`/client/shopping-list` projects the authenticated client's active, visible human
+meal plan or accepted AI meals into a daily checklist. AI labels resolve against
+the matching reviewed food catalog; paused nutrition and unavailable plans remain
+empty. The shared day resolver keeps human plan overrides consistent. No data is
+persisted, and shopping checkboxes do not change adherence. See
+[client-shopping-list.md](docs/client-shopping-list.md) for quantity and privacy rules.

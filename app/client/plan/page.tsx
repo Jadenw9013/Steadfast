@@ -1,3 +1,4 @@
+import { ShoppingListLink } from "@/components/client/shopping-list-link";
 import { getClientProvider, rendersAiWorkspace } from "@/lib/queries/client-provider";
 import { AiClientSurface, ProviderResolution } from "@/components/ai-coach/client-surface";
 import { getCurrentDbUser } from "@/lib/auth/roles";
@@ -149,9 +150,10 @@ export default async function ClientPlanPage() {
 
   return (
     <div className="space-y-6">
-      <div>
-        <h1 className="text-2xl font-black tracking-tight text-white">Plan</h1>
-        <p className="mt-1 text-sm text-zinc-500">Your meal plan and training program</p>
+      <div className="flex flex-wrap items-center justify-between gap-4">
+        <div><h1 className="text-2xl font-black tracking-tight text-white">Plan</h1>
+        <p className="mt-1 text-sm text-zinc-500">Your meal plan and training program</p></div>
+        <ShoppingListLink />
       </div>
       <PlanTab mealPlanContent={mealPlanContent} trainingContent={trainingContent} />
     </div>

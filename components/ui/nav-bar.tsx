@@ -36,6 +36,7 @@ export function NavBar({
       ]
       : aiCoaching ? [
         { href: "/client/plan", label: "Plan" },
+        { href: "/client/shopping-list", label: "Shopping list" },
         { href: "/client/check-in", label: "Check-in" },
         { href: "/client/ai-coach/reviews", label: "Reviews" },
         { href: "/client/profile", label: "Profile" },
@@ -44,6 +45,7 @@ export function NavBar({
           { href: "/coaches", label: "Find a Coach" },
         ] : []),
         { href: "/client/plan", label: "Plan" },
+        { href: "/client/shopping-list", label: "Shopping list" },
         { href: "/client/messages", label: "Messages" },
         { href: "/client/profile", label: "Profile" },
       ];
