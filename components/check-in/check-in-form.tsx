@@ -1,10 +1,12 @@
 "use client";
 
-import { useState, useRef, useEffect, useCallback } from "react";
+import { useState, useRef, useCallback } from "react";
 import { useForm } from "react-hook-form";
 import { zodResolver } from "@hookform/resolvers/zod";
 import { z } from "zod";
 import { useRouter } from "next/navigation";
+import { AccessibleDialog } from "@/components/ui/accessible-dialog";
+import { useUnsavedWork } from "@/lib/hooks/use-unsaved-work";
 import { PhotoUpload } from "./photo-upload";
 import { createSignedUploadUrls } from "@/app/actions/storage";
 import { createCheckIn } from "@/app/actions/check-in";
@@ -57,10 +59,11 @@ export function CheckInForm({
     pendingPhotoPaths: string[] | undefined;
   } | null>(null);
   const [incompleteConfirm, setIncompleteConfirm] = useState<{ values: FormValues } | null>(null);
-  const [, setToast] = useState<string | null>(null);
+  const [toast, setToast] = useState<string | null>(null);
   const [showSuccess, setShowSuccess] = useState(false);
   const [customResponses, setCustomResponses] = useState<Record<string, string>>({});
   const [customErrors, setCustomErrors] = useState<Record<string, string>>({});
+  const submittingRef = useRef(false);
   const weightRef = useRef<HTMLInputElement | null>(null);
 
   const {
@@ -79,9 +82,7 @@ export function CheckInForm({
   const weightValue = watch("weight");
   const notesValue = watch("notes");
 
-  useEffect(() => {
-    weightRef.current?.focus();
-  }, []);
+  useUnsavedWork(!showSuccess && !toast && Boolean(weightValue || notesValue || files.length || Object.keys(customResponses).length));
 
   // Derive active step for the sticky header (0-indexed)
   const activeStep = !weightValue ? 0 : files.length === 0 ? 1 : !dietValue && !energyValue ? 2 : 3;
@@ -242,6 +243,8 @@ export function CheckInForm({
   }
 
   async function proceedWithSubmit(values: FormValues) {
+    if (submittingRef.current) return;
+    submittingRef.current = true;
     setUploadState("getting-urls");
     try {
       const photoPaths = await uploadPhotos();
@@ -250,9 +253,10 @@ export function CheckInForm({
       // this still correctly means "no photos"; on an overwrite it means
       // "leave whatever photos this check-in already has."
       await submitCheckIn(values, files.length > 0 ? photoPaths : undefined, undefined);
-    } catch (err) {
-      setError(err instanceof Error ? err.message : "Something went wrong");
+    } catch {
+      setError("Your check-in could not be saved. Your entries are still here. Please try again.");
     } finally {
+      submittingRef.current = false;
       setUploadState("idle");
     }
   }
@@ -280,14 +284,17 @@ export function CheckInForm({
   async function handleOverwrite() {
     if (!conflictModal) return;
     const { pendingValues, pendingPhotoPaths } = conflictModal;
+    if (submittingRef.current) return;
+    submittingRef.current = true;
     setConflictModal(null);
     setError(null);
     setUploadState("submitting");
     try {
       await submitCheckIn(pendingValues, pendingPhotoPaths, true);
-    } catch (err) {
-      setError(err instanceof Error ? err.message : "Something went wrong");
+    } catch {
+      setError("Your check-in could not be saved. Your entries are still here. Please try again.");
     } finally {
+      submittingRef.current = false;
       setUploadState("idle");
     }
   }
@@ -295,14 +302,17 @@ export function CheckInForm({
   async function handleAddNew() {
     if (!conflictModal) return;
     const { pendingValues, pendingPhotoPaths } = conflictModal;
+    if (submittingRef.current) return;
+    submittingRef.current = true;
     setConflictModal(null);
     setError(null);
     setUploadState("submitting");
     try {
       await submitCheckIn(pendingValues, pendingPhotoPaths, false);
-    } catch (err) {
-      setError(err instanceof Error ? err.message : "Something went wrong");
+    } catch {
+      setError("Your check-in could not be saved. Your entries are still here. Please try again.");
     } finally {
+      submittingRef.current = false;
       setUploadState("idle");
     }
   }
@@ -516,7 +526,7 @@ export function CheckInForm({
     <>
       {/* Success overlay */}
       {showSuccess && (
-        <div className="fixed inset-0 z-50 flex items-center justify-center bg-[#020815]/95">
+        <div role="status" className="fixed inset-0 z-50 flex items-center justify-center bg-[#020815]/95">
           <div className="flex flex-col items-center gap-5 animate-fade-in">
             <div className="flex h-24 w-24 items-center justify-center rounded-full bg-emerald-500/20">
               <svg
@@ -542,52 +552,21 @@ export function CheckInForm({
         </div>
       )}
 
-      {/* Conflict modal */}
-      {conflictModal && (
-        <div className="sf-modal-backdrop">
-          <div className="sf-modal-card">
-            <h3 className="text-lg font-bold text-white">Already checked in today</h3>
-            <p className="mt-2 text-sm text-zinc-400">
-              You submitted at {conflictTimeLabel} today. What would you like to do?
-            </p>
-            <div className="mt-5 flex flex-col gap-2.5">
-              <button onClick={handleOverwrite} className="sf-button-primary w-full">
-                Overwrite today&apos;s check-in
-              </button>
-              <button onClick={handleAddNew} className="sf-button-secondary w-full">
-                Add as new check-in
-              </button>
-              <button onClick={() => setConflictModal(null)} className="sf-button-ghost w-full">
-                Cancel
-              </button>
-            </div>
-          </div>
+      <AccessibleDialog open={Boolean(conflictModal)} onClose={() => setConflictModal(null)} title="Already checked in today" closeDisabled={uploadState !== "idle"}>
+        <p className="text-sm text-zinc-300">You submitted at {conflictTimeLabel} today. What would you like to do?</p>
+        <div className="mt-5 flex flex-col gap-3">
+          <button type="button" onClick={handleOverwrite} className="sf-button-primary w-full">Overwrite today&apos;s check-in</button>
+          <button type="button" onClick={handleAddNew} className="sf-button-secondary w-full">Add as new check-in</button>
+          <button type="button" onClick={() => setConflictModal(null)} className="sf-button-ghost w-full">Cancel</button>
         </div>
-      )}
-
-      {/* Incomplete details confirmation */}
-      {incompleteConfirm && (
-        <div className="sf-modal-backdrop">
-          <div className="sf-modal-card">
-            <h3 className="text-lg font-bold text-white">Send without details?</h3>
-            <p className="mt-2 text-sm text-zinc-400">
-              You haven&apos;t rated your nutrition or energy this week. Your coach sees more
-              context when you fill those in.
-            </p>
-            <div className="mt-5 flex flex-col gap-2.5">
-              <button
-                onClick={() => setIncompleteConfirm(null)}
-                className="sf-button-primary w-full"
-              >
-                Go back and fill in
-              </button>
-              <button onClick={handleConfirmIncomplete} className="sf-button-ghost w-full">
-                Send anyway
-              </button>
-            </div>
-          </div>
+      </AccessibleDialog>
+      <AccessibleDialog open={Boolean(incompleteConfirm)} onClose={() => setIncompleteConfirm(null)} title="Send without details?">
+        <p className="text-sm text-zinc-300">You haven&apos;t rated your nutrition or energy this week. Your coach sees more context when you fill those in.</p>
+        <div className="mt-5 flex flex-col gap-3">
+          <button type="button" onClick={() => setIncompleteConfirm(null)} className="sf-button-primary w-full">Go back and fill in</button>
+          <button type="button" onClick={handleConfirmIncomplete} className="sf-button-ghost w-full">Send anyway</button>
         </div>
-      )}
+      </AccessibleDialog>
 
       {/* Sticky progress header */}
       <div className="sf-nav-bar -mx-4 px-4 pt-2.5 pb-2.5 sm:-mx-6 sm:px-6 sm:pt-3 sm:pb-3">
@@ -617,16 +596,7 @@ export function CheckInForm({
         </div>
       </div>
 
-      <form onSubmit={handleSubmit(onSubmit)} className="mt-3 space-y-3 pb-44 sm:pb-28" noValidate>
-        {error && (
-          <div
-            role="alert"
-            className="rounded-xl border border-red-900/50 bg-red-950/50 px-4 py-3 text-sm text-red-400"
-          >
-            {error}
-          </div>
-        )}
-
+      <form id="checkin-form" onSubmit={handleSubmit(onSubmit)} className="mt-3 space-y-3 pb-44 sm:pb-28" noValidate>
         {/* STEP 1 — Weight */}
         <div className={stepCard}>
           <p className={stepLabel}>Weight</p>
@@ -806,11 +776,12 @@ export function CheckInForm({
         }}
       >
         <div className="mx-auto max-w-lg sm:mb-0">
+          {toast && <p role="status" className="mb-3 text-center text-sm text-emerald-300">{toast}</p>}
+          {error && <p role="alert" className="mb-3 text-center text-sm text-red-200">{error}</p>}
           <button
             type="submit"
             form="checkin-form"
-            disabled={uploadState !== "idle"}
-            onClick={handleSubmit(onSubmit)}
+            disabled={uploadState !== "idle" || showSuccess || Boolean(toast)}
             className="group relative flex w-full items-center justify-center gap-2.5 overflow-hidden rounded-2xl py-4 text-[15px] font-semibold tracking-wide text-white transition-all duration-200 active:scale-[0.97] disabled:opacity-40 disabled:cursor-not-allowed cursor-pointer"
             style={{
               background: "linear-gradient(135deg, #4a6cf7 0%, #3b5bdb 50%, #2b4bc8 100%)",

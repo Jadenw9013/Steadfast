@@ -1,6 +1,7 @@
 "use client";
 
 import { useState, useRef, useEffect, useCallback } from "react";
+import { reconcileMessages, acknowledgeMessage, type LocalDelivery } from "@/lib/client/message-state";
 import { sendMessage } from "@/app/actions/messages";
 import { useRouter } from "next/navigation";
 import Link from "next/link";
@@ -9,6 +10,7 @@ import { parseCheckInMessage, formatMessagePreview } from "@/lib/messages/check-
 type Message = {
   id: string;
   body: string;
+  delivery?: LocalDelivery;
   createdAt: string;
   sender: {
     id: string;
@@ -99,7 +101,6 @@ export function MessageThread({
   currentUserId,
   alwaysExpanded = false,
   fullScreen = false,
-  coachName,
 }: {
   messages: Message[];
   clientId: string;
@@ -120,164 +121,115 @@ export function MessageThread({
   const inputRef = useRef<HTMLTextAreaElement>(null);
   const scrollContainerRef = useRef<HTMLDivElement>(null);
 
-  // Sync SSR messages with client state (when page refreshes)
-  useEffect(() => {
-    setLiveMessages((prev) => {
-      const prevIds = new Set(prev.map((m) => m.id));
-      const incomingIds = new Set(initialMessages.map((m) => m.id));
-      // Keep optimistic messages not yet confirmed, merge new ones
-      const optimistic = prev.filter((m) => m.id.startsWith("optimistic-"));
-      const serverMessages = initialMessages.filter(
-        (m) => !removedIds.has(m.id)
-      );
-      // If server has new messages we don't have, use server state + optimistic
-      if (
-        initialMessages.length !== prev.filter((m) => !m.id.startsWith("optimistic-")).length ||
-        initialMessages.some((m) => !prevIds.has(m.id))
-      ) {
-        return [...serverMessages, ...optimistic];
-      }
-      return prev;
-    });
-  }, [initialMessages, removedIds]);
+  const [error, setError] = useState("");
+  const [connectionError, setConnectionError] = useState("");
+  const [newMessages, setNewMessages] = useState(false);
+  const sendingRef = useRef(false);
+  const generation = useRef(0);
+  const nearBottom = useRef(true);
+  const forceScroll = useRef(true);
+  const isExpanded = fullScreen || expanded || alwaysExpanded;
 
-  // Polling for real-time updates
-  useEffect(() => {
-    if (!expanded && !alwaysExpanded && !fullScreen) return;
-
-    const poll = async () => {
-      try {
-        const res = await fetch(
-          `/api/messages?clientId=${clientId}`
-        );
-        if (!res.ok) return;
-        const data = await res.json();
-        // API returns { id, content, senderId, createdAt } — normalize to Message shape
-        const raw: { id: string; content?: string; body?: string; senderId: string; createdAt: string; sender?: Message["sender"] }[] =
-          data.messages ?? [];
-        const incoming: Message[] = raw.map((m) => ({
-          id: m.id,
-          body: m.body ?? m.content ?? "",
-          createdAt: m.createdAt,
-          sender: m.sender ?? {
-            id: m.senderId,
-            firstName: m.senderId === currentUserId ? "You" : null,
-            lastName: null,
-            activeRole: "UNKNOWN",
-          },
-        }));
-        setLiveMessages((prev) => {
-          const optimistic = prev.filter((m) => m.id.startsWith("optimistic-"));
-          const filtered = incoming.filter((m) => !removedIds.has(m.id));
-          return [...filtered, ...optimistic];
-        });
-      } catch {
-        // silent
-      }
-    };
-
-    // Poll immediately on mount, then every 4s
-    poll();
-    const interval = setInterval(poll, 4000);
-    return () => clearInterval(interval);
-  }, [expanded, alwaysExpanded, fullScreen, clientId, weekStartDate, removedIds, currentUserId]);
-
-  // Auto-scroll to bottom on new messages
-  useEffect(() => {
-    if (expanded || alwaysExpanded) {
-      bottomRef.current?.scrollIntoView({ behavior: "smooth" });
-    }
-  }, [liveMessages.length, expanded, alwaysExpanded]);
-
-  // ── Send ──────────────────────────────────────────────────────
-
-  async function handleSend(e: React.FormEvent) {
-    e.preventDefault();
-    const trimmed = body.trim();
-    if (!trimmed) return;
-
-    // Clear immediately (optimistic)
-    setBody("");
-    setSending(true);
-
-    // Optimistic message
-    const optimisticMsg: Message = {
-      id: `optimistic-${Date.now()}`,
-      body: trimmed,
-      createdAt: new Date().toISOString(),
-      sender: {
-        id: currentUserId,
-        firstName: "You",
-        lastName: null,
-        activeRole: "UNKNOWN",
-      },
-    };
-    setLiveMessages((prev) => [...prev, optimisticMsg]);
-
-    try {
-      await sendMessage({ clientId, weekStartDate, body: trimmed });
-      router.refresh();
-      setTimeout(() => inputRef.current?.focus(), 100);
-    } catch (err) {
-      console.error("Failed to send message:", err);
-      // Remove optimistic message on failure, restore text
-      setLiveMessages((prev) =>
-        prev.filter((m) => m.id !== optimisticMsg.id)
-      );
-      setBody(trimmed);
-    } finally {
-      setSending(false);
-    }
+  const [serverSnapshot, setServerSnapshot] = useState(initialMessages);
+  if (serverSnapshot !== initialMessages) {
+    setServerSnapshot(initialMessages);
+    setLiveMessages(prev => reconcileMessages(initialMessages, prev, removedIds));
   }
 
-  // ── Unsend / Delete ───────────────────────────────────────────
+  useEffect(() => {
+    if (!isExpanded) return;
+    let stopped = false;
+    let controller: AbortController | null = null;
+    let timeout: ReturnType<typeof setTimeout> | undefined;
+    const poll = async () => {
+      if (stopped) return;
+      if (document.hidden) { timeout = setTimeout(poll, 4000); return; }
+      const epoch = generation.current;
+      controller = new AbortController();
+      const deadline = setTimeout(() => controller?.abort(), 12000);
+      try {
+        const res = await fetch(`/api/messages?clientId=${encodeURIComponent(clientId)}`, { signal: controller.signal });
+        if (!res.ok) throw new Error("READ_FAILED");
+        const data = await res.json();
+        const raw: { id: string; content?: string; body?: string; senderId: string; createdAt: string; sender?: Message["sender"] }[] = data.messages ?? [];
+        const incoming: Message[] = raw.map(m => ({ id: m.id, body: m.body ?? m.content ?? "", createdAt: m.createdAt,
+          sender: m.sender ?? { id: m.senderId, firstName: m.senderId === currentUserId ? "You" : null, lastName: null, activeRole: "UNKNOWN" } }));
+        if (!stopped && epoch === generation.current) { setLiveMessages(prev => reconcileMessages(incoming, prev, removedIds)); setConnectionError(""); }
+      } catch { if (!stopped) setConnectionError("Messages are not updating. Reconnecting…"); }
+      finally { clearTimeout(deadline); if (!stopped) timeout = setTimeout(poll, 4000); }
+    };
+    void poll();
+    return () => { stopped = true; clearTimeout(timeout); controller?.abort(); };
+  }, [isExpanded, clientId, removedIds, currentUserId]);
 
-  const handleUnsend = useCallback(
-    async (messageId: string) => {
-      // Optimistic removal with animation
-      setDeletingIds((prev) => new Set(prev).add(messageId));
+  function scrollToLatest() {
+    const container = scrollContainerRef.current;
+    if (container) container.scrollTop = container.scrollHeight;
+    nearBottom.current = true;
+    setNewMessages(false);
+  }
+  useEffect(() => {
+    if (!isExpanded) return;
+    if (nearBottom.current || forceScroll.current) {
+      const container = scrollContainerRef.current;
+      if (container) container.scrollTop = container.scrollHeight;
+      forceScroll.current = false;
+    } else setNewMessages(true);
+  }, [liveMessages.length, isExpanded]);
 
-      // Wait for CSS animation to play
-      setTimeout(async () => {
-        setLiveMessages((prev) => prev.filter((m) => m.id !== messageId));
-        setRemovedIds((prev) => new Set(prev).add(messageId));
-        setDeletingIds((prev) => {
-          const next = new Set(prev);
-          next.delete(messageId);
-          return next;
-        });
+  async function sendText(text: string, retryId?: string) {
+    if (sendingRef.current || !text.trim()) return;
+    sendingRef.current = true;
+    setSending(true);
+    setError("");
+    generation.current++;
+    forceScroll.current = true;
+    const localId = retryId ?? `optimistic-${crypto.randomUUID()}`;
+    if (retryId) setLiveMessages(prev => prev.map(m => m.id === retryId ? { ...m, delivery: "sending" } : m));
+    else setLiveMessages(prev => [...prev, { id: localId, body: text, createdAt: new Date().toISOString(), delivery: "sending",
+      sender: { id: currentUserId, firstName: "You", lastName: null, activeRole: "UNKNOWN" } }]);
+    try {
+      const result = await sendMessage({ clientId, weekStartDate, body: text });
+      generation.current++;
+      setLiveMessages(prev => acknowledgeMessage(prev, localId, result.messageId));
+      router.refresh();
+    } catch {
+      generation.current++;
+      setLiveMessages(prev => prev.map(m => m.id === localId ? { ...m, delivery: "failed" } : m));
+      setError("Delivery could not be confirmed. Check the conversation before retrying; your newer draft has been kept.");
+    } finally { sendingRef.current = false; setSending(false); }
+  }
+  async function handleSend(e: React.FormEvent) {
+    e.preventDefault();
+    if (sendingRef.current || !body.trim()) return;
+    const text = body.trim();
+    setBody("");
+    if (inputRef.current) inputRef.current.style.height = "auto";
+    await sendText(text);
+  }
 
-        try {
-          const res = await fetch(`/api/messages/${messageId}`, {
-            method: "DELETE",
-          });
-          if (!res.ok) {
-            console.error("Failed to unsend on server");
-          }
-          router.refresh();
-        } catch (err) {
-          console.error("Unsend error:", err);
-        }
-
-        // Keep in removed set for 10s to prevent polling re-add
-        setTimeout(() => {
-          setRemovedIds((prev) => {
-            const next = new Set(prev);
-            next.delete(messageId);
-            return next;
-          });
-        }, 10000);
-      }, 300);
-    },
-    [router]
-  );
-
-  // ── Keyboard ──────────────────────────────────────────────────
+  const handleUnsend = useCallback(async (messageId: string) => {
+    if (deletingIds.has(messageId)) return;
+    generation.current++;
+    setError("");
+    setDeletingIds(prev => new Set(prev).add(messageId));
+    const controller = new AbortController();
+    const deadline = setTimeout(() => controller.abort(), 15000);
+    try {
+      const res = await fetch(`/api/messages/${encodeURIComponent(messageId)}`, { method: "DELETE", signal: controller.signal });
+      if (!res.ok) throw new Error("DELETE_FAILED");
+      generation.current++;
+      setRemovedIds(prev => new Set(prev).add(messageId));
+      setLiveMessages(prev => prev.filter(m => m.id !== messageId));
+      router.refresh();
+    } catch { setError("Message was not removed. It may still be visible to your coach or client. Check your connection and try Unsend again."); }
+    finally { clearTimeout(deadline); setDeletingIds(prev => { const next = new Set(prev); next.delete(messageId); return next; }); }
+  }, [deletingIds, router]);
 
   function handleKeyDown(e: React.KeyboardEvent<HTMLTextAreaElement>) {
-    if (e.key === "Enter" && !e.shiftKey) {
+    if (e.key === "Enter" && !e.shiftKey && !e.nativeEvent.isComposing) {
       e.preventDefault();
-      handleSend(e as unknown as React.FormEvent);
+      void handleSend(e as unknown as React.FormEvent);
     }
   }
 
@@ -291,8 +243,6 @@ export function MessageThread({
   const previewBody = latestMsg ? formatMessagePreview(latestMsg.body) : null;
 
   // When fullScreen, force expanded
-  const isExpanded = fullScreen || expanded || alwaysExpanded;
-
   return (
     <section
       className={`flex flex-col overflow-hidden ${
@@ -303,40 +253,6 @@ export function MessageThread({
       aria-label="Messages"
     >
       {/* ── Inline animation styles ─────────────────────────────── */}
-      <style jsx>{`
-        @keyframes msg-poof {
-          0% {
-            opacity: 1;
-            transform: scale(1);
-          }
-          50% {
-            opacity: 0.5;
-            transform: scale(0.85);
-          }
-          100% {
-            opacity: 0;
-            transform: scale(0.3);
-          }
-        }
-        .msg-deleting {
-          animation: msg-poof 0.3s ease-in forwards;
-          pointer-events: none;
-        }
-        @keyframes msg-enter {
-          from {
-            opacity: 0;
-            transform: translateY(8px);
-          }
-          to {
-            opacity: 1;
-            transform: translateY(0);
-          }
-        }
-        .msg-enter {
-          animation: msg-enter 0.2s ease-out;
-        }
-      `}</style>
-
       {/* ── Header ──────────────────────────────────────────────── */}
       {fullScreen ? null : alwaysExpanded ? (
         <div className="flex items-center gap-3 border-b border-white/[0.08] px-5 py-4">
@@ -411,6 +327,7 @@ export function MessageThread({
         <div id="message-thread-body" className={`flex flex-col ${fullScreen ? "flex-1 min-h-0" : ""}`}>
           <div
             ref={scrollContainerRef}
+            onScroll={() => { const el = scrollContainerRef.current; if (el) nearBottom.current = el.scrollHeight - el.scrollTop - el.clientHeight < 80; if (nearBottom.current) setNewMessages(false); }}
             className={`flex flex-col gap-1.5 overflow-y-auto px-4 py-4 ${
               fullScreen ? "flex-1" : ""
             }`}
@@ -466,7 +383,7 @@ export function MessageThread({
                     minute: "2-digit",
                   });
                   const isDeleting = deletingIds.has(msg.id);
-                  const isOptimistic = msg.id.startsWith("optimistic-");
+                  const isOptimistic = msg.delivery === "sending" || msg.delivery === "failed";
 
                   // If date separator is shown, force "first in group"
                   const effectiveFirstInGroup = isFirstInGroup || showDateSeparator;
@@ -495,7 +412,7 @@ export function MessageThread({
                     <div
                       key={msg.id}
                       className={`${
-                        isDeleting ? "msg-deleting" : "msg-enter"
+                        isDeleting ? "opacity-60" : ""
                       } ${effectiveFirstInGroup ? "mt-3" : "mt-0.5"}`}
                     >
                       {/* Date separator */}
@@ -560,7 +477,7 @@ export function MessageThread({
                                       : `${otherBubbleRadius} bg-[#1e1e22] text-zinc-100 border border-white/[0.10]`
                                   } ${isOptimistic ? "opacity-60" : ""}`}
                                 >
-                                  <p className="whitespace-pre-wrap">{msg.body}</p>
+                                  <p className="whitespace-pre-wrap break-words [overflow-wrap:anywhere]">{msg.body}</p>
                                 </div>
                               );
                             })()}
@@ -570,7 +487,8 @@ export function MessageThread({
                               <button
                                 type="button"
                                 onClick={() => handleUnsend(msg.id)}
-                                className="absolute -left-8 top-1/2 -translate-y-1/2 flex h-6 w-6 cursor-pointer items-center justify-center rounded-full bg-zinc-800 text-zinc-500 opacity-0 shadow-sm transition-all hover:bg-red-500/20 hover:text-red-400 group-hover/bubble:opacity-100"
+                                disabled={deletingIds.has(msg.id)}
+                                className="mt-1 flex min-h-12 min-w-12 items-center justify-center gap-2 rounded-xl px-3 text-xs text-zinc-400 hover:bg-red-500/20 hover:text-red-300 disabled:opacity-60"
                                 title="Unsend message"
                                 aria-label="Unsend message"
                               >
@@ -589,10 +507,13 @@ export function MessageThread({
                                   <path d="M19 6v14c0 1-1 2-2 2H7c-1 0-2-1-2-2V6" />
                                   <path d="M8 6V4c0-1 1-2 2-2h4c1 0 2 1 2 2v2" />
                                 </svg>
+                                <span>{deletingIds.has(msg.id) ? "Removing…" : "Unsend"}</span>
                               </button>
                             )}
                           </div>
 
+                          {msg.delivery === "sending" && <span role="status" className="text-xs text-zinc-400">Sending…</span>}
+                          {msg.delivery === "failed" && <div className="flex flex-wrap items-center gap-2 text-xs text-red-300"><span>Delivery unconfirmed</span><button type="button" disabled={sending} className="min-h-12 rounded-xl border px-3" onClick={() => { void sendText(msg.body, msg.id); }}>Retry</button><button type="button" className="min-h-12 rounded-xl px-3" onClick={() => setLiveMessages(prev => prev.filter(m => m.id !== msg.id))}>Dismiss</button></div>}
                           {/* Timestamp — shown on last message in group */}
                           {isLastInGroup && (
                             <span className="mt-0.5 px-1 text-[10px] text-zinc-500">
@@ -609,6 +530,9 @@ export function MessageThread({
             )}
           </div>
 
+          {newMessages && <button type="button" className="min-h-12 bg-blue-950 text-sm text-blue-200" onClick={scrollToLatest}>New messages · Jump to latest</button>}
+          {connectionError && <p role="status" className="px-4 py-2 text-sm text-amber-200">{connectionError}</p>}
+          {error && <p role="alert" className="px-4 py-3 text-sm text-red-200">{error}</p>}
           {/* ── Compose bar ──────────────────────────────────────── */}
           <form
             onSubmit={handleSend}
@@ -641,7 +565,7 @@ export function MessageThread({
               onKeyDown={handleKeyDown}
               placeholder="Message…"
               style={{
-                minHeight: "40px",
+                minHeight: "48px",
                 maxHeight: "120px",
                 fontSize: "max(1rem, 16px)",
               }}
@@ -651,8 +575,8 @@ export function MessageThread({
               type="submit"
               disabled={sending || !body.trim()}
               aria-label="Send message"
-              style={{ minHeight: "44px", minWidth: "44px" }}
-              className="flex h-11 w-11 shrink-0 items-center justify-center rounded-full bg-blue-600 text-white transition-all active:scale-95 disabled:cursor-not-allowed disabled:opacity-30 disabled:bg-zinc-700 hover:bg-blue-500"
+              style={{ minHeight: "48px", minWidth: "48px" }}
+              className="flex h-12 w-12 shrink-0 items-center justify-center rounded-full bg-blue-600 text-white transition-all active:scale-95 disabled:cursor-not-allowed disabled:opacity-30 disabled:bg-zinc-700 hover:bg-blue-500"
             >
               {sending ? (
                 <svg

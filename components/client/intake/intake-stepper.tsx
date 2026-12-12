@@ -1,6 +1,7 @@
 "use client";
 
 import { useState, useEffect, useRef } from "react";
+import { useUnsavedWork } from "@/lib/hooks/use-unsaved-work";
 import { useRouter } from "next/navigation";
 import { markIntakeStarted, submitClientIntake } from "@/app/actions/client-intake";
 import type { SubmitClientIntakeInput } from "@/lib/validations/client-intake";
@@ -163,6 +164,10 @@ export function IntakeStepper() {
   const [submitting, setSubmitting] = useState(false);
   const [done, setDone] = useState(false);
   const startedRef = useRef(false);
+  const submittingRef = useRef(false);
+  const headingRef = useRef<HTMLHeadingElement>(null);
+  useUnsavedWork(!done && (Object.keys(answers).length > 0 || Boolean(inputValue)));
+  useEffect(() => { headingRef.current?.focus(); }, [step]);
 
   const question = QUESTIONS[step];
 
@@ -178,7 +183,8 @@ export function IntakeStepper() {
   // Navigate to a step: pre-fills input from saved answers
   // (done in event handlers, not effects, to avoid cascading re-renders)
   function goToStep(newStep: number, savedAnswers?: AnswerMap) {
-    const map = savedAnswers ?? answers;
+    const map = savedAnswers ?? { ...answers, [question.id]: inputValue };
+    if (!savedAnswers) setAnswers(map);
     setStep(newStep);
     setInputValue(map[QUESTIONS[newStep].id] ?? "");
     setError(null);
@@ -230,6 +236,8 @@ export function IntakeStepper() {
   }
 
   async function handleSubmit(finalAnswers: AnswerMap) {
+    if (submittingRef.current) return;
+    submittingRef.current = true;
     setSubmitting(true);
     setError(null);
 
@@ -255,16 +263,13 @@ export function IntakeStepper() {
       gymAccess: str("gymAccess"),
     };
 
-    const result = await submitClientIntake(payload);
+    try {
+      const result = await submitClientIntake(payload);
+      if (result && "error" in result) { setError("Please check your answers and try again."); return; }
+      setDone(true);
+    } catch { setError("Your intake could not be submitted. Your answers are still here. Check your connection and try again."); }
+    finally { submittingRef.current = false; setSubmitting(false); }
 
-    if (result && "error" in result) {
-      setError("Please check your answers and try again.");
-      setSubmitting(false);
-      return;
-    }
-
-    setDone(true);
-    setSubmitting(false);
   }
 
   // ── Success screen ──────────────────────────────────────────────────────
@@ -328,7 +333,7 @@ export function IntakeStepper() {
 
       {/* Question */}
       <div className="min-h-[220px]">
-        <h2 className="text-2xl font-semibold leading-snug tracking-tight text-zinc-100 sm:text-3xl">
+        <h2 ref={headingRef} tabIndex={-1} id="intake-question" className="scroll-mt-24 text-2xl font-semibold leading-snug tracking-tight text-zinc-100 sm:text-3xl">
           {question.label}
         </h2>
         {question.hint && (
@@ -340,6 +345,7 @@ export function IntakeStepper() {
           {question.type === "number" && (
             <div className="relative">
               <input
+                aria-labelledby="intake-question"
                 type="number"
                 inputMode="decimal"
                 value={inputValue}
@@ -350,7 +356,6 @@ export function IntakeStepper() {
                 max={question.max}
                 className="w-full rounded-xl border border-white/[0.1] bg-white/[0.06] px-4 py-4 text-xl font-semibold text-zinc-100 tabular-nums focus:border-zinc-500 focus:outline-none focus:ring-2 focus:ring-zinc-500/20 [appearance:textfield] [&::-webkit-outer-spin-button]:appearance-none [&::-webkit-inner-spin-button]:appearance-none"
                 style={{ fontSize: 'max(1rem, 16px)' }}
-                autoFocus
               />
               <span className="pointer-events-none absolute right-4 top-1/2 -translate-y-1/2 text-sm font-medium text-zinc-400">
                 {question.unit}
@@ -364,6 +369,7 @@ export function IntakeStepper() {
                 <button
                   key={opt}
                   type="button"
+                  disabled={submitting}
                   onClick={() => saveAndAdvance(opt)}
                   className={`w-full rounded-xl border px-5 py-4 text-left text-sm font-medium transition-all focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-zinc-500 focus-visible:ring-offset-2 ${
                     inputValue === opt
@@ -379,6 +385,7 @@ export function IntakeStepper() {
 
           {question.type === "textarea" && (
             <textarea
+              aria-labelledby="intake-question"
               value={inputValue}
               onChange={(e) => { setInputValue(e.target.value); setError(null); }}
               placeholder={question.placeholder}
@@ -386,26 +393,26 @@ export function IntakeStepper() {
               maxLength={2000}
               className="w-full rounded-xl border border-white/[0.1] bg-white/[0.06] px-4 py-3 text-sm leading-relaxed text-zinc-100 placeholder:text-zinc-500 focus:border-zinc-500 focus:outline-none focus:ring-2 focus:ring-zinc-500/20"
               style={{ fontSize: 'max(1rem, 16px)' }}
-              autoFocus
             />
           )}
         </div>
 
         {/* Error */}
         {error && (
-          <p className="mt-2 text-sm text-red-600" role="alert">
+          <p className="mt-2 text-sm text-red-300" role="alert">
             {error}
           </p>
         )}
       </div>
 
+      <p className="text-xs text-zinc-400">Your answers are kept while this page stays open. Complete the questionnaire to save them.</p>
       {/* Navigation */}
       <div className="flex items-center justify-between gap-4">
         <button
           type="button"
           onClick={() => { if (step > 0) goToStep(step - 1); }}
-          disabled={step === 0}
-          className="flex items-center gap-1.5 rounded-lg px-4 py-2.5 text-sm font-medium text-zinc-500 transition hover:bg-white/[0.06] disabled:pointer-events-none disabled:opacity-30"
+          disabled={step === 0 || submitting}
+          className="flex min-h-12 items-center gap-1.5 rounded-lg px-4 py-2.5 text-sm font-medium text-zinc-500 transition hover:bg-white/[0.06] disabled:pointer-events-none disabled:opacity-30"
           aria-label="Previous question"
         >
           &larr; Back
@@ -416,8 +423,9 @@ export function IntakeStepper() {
           {question.type === "textarea" && question.optional && !inputValue && (
             <button
               type="button"
+              disabled={submitting}
               onClick={() => saveAndAdvance("")}
-              className="text-xs font-medium text-zinc-500 underline underline-offset-2 hover:text-zinc-300"
+              className="min-h-12 px-3 text-sm font-medium text-zinc-400 underline underline-offset-2 hover:text-zinc-300"
             >
               Skip
             </button>
@@ -433,7 +441,7 @@ export function IntakeStepper() {
                 saveAndAdvance();
               }}
               disabled={submitting}
-              className="flex items-center gap-1.5 rounded-xl bg-zinc-900 px-6 py-3 text-sm font-semibold text-white transition hover:bg-zinc-700 disabled:opacity-50"
+              className="flex min-h-12 items-center gap-1.5 rounded-xl bg-zinc-900 px-6 py-3 text-sm font-semibold text-white transition hover:bg-zinc-700 disabled:opacity-50"
             >
               {submitting
                 ? "Submitting…"
