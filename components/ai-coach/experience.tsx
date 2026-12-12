@@ -1,5 +1,6 @@
 "use client";
 import Link from "next/link";
+import { createPortal } from "react-dom";
 import { AiCheckInForm, AiSessionForm } from "./evidence-forms";
 import { useCallback, useEffect, useRef, useState } from "react";
 import type { AiWorkspace } from "@/lib/queries/ai-coach";
@@ -7,164 +8,30 @@ import { PlanDisplay } from "./plan-display";
 import { IntakeWizard } from "./intake-wizard";
 import { button, primary, fieldClass } from "./controls";
 
-/** S-19: display names for the three governed domains in `safetyRestriction`. */
-const DOMAIN_LABELS: Record<"NUTRITION" | "STRENGTH" | "CARDIO", string> = {
-  NUTRITION: "Nutrition",
-  STRENGTH: "Strength training",
-  CARDIO: "Cardio",
+import { createLatestRead, workspaceCanAdvance, postCoachJson } from "./async-state";
+import { AiRunProgressTracker } from "./run-progress";
+const RUN_KIND_LABELS: Record<string, string> = {
+  INITIAL: "Initial plan",
+  WEEKLY_REVIEW: "Weekly review",
+  REPRESENTATION: "Presentation update",
 };
-
-/** S-26: past this many elapsed seconds the card stops implying active
- * progress (the typical run completes in 5–15s) and tells the person they
- * can leave instead of watching a screen that looks the same whether it is
- * about to finish or already stuck. */
-const RUN_PROGRESS_ELAPSED_CEILING_SECONDS = 120;
-
-/**
- * S-26 — maps a run's server-owned `lastError` (an `AiCoachError.code`, or
- * one of `runs.ts`'s two fixed reconciliation strings — see
- * `lib/queries/ai-coach.ts`'s projection comment) to safe, non-leaky client
- * copy. The raw code is never rendered; an unrecognized value (a future
- * code, or one of the reconciliation strings) falls through to a generic
- * sentence rather than a blank.
- */
-function describeRunFailureReason(lastError: string | null | undefined): string {
-  switch (lastError) {
-    case "RUNTIME_ARTIFACTS_UNPUBLISHED":
-      return "This environment isn't fully set up for AI coaching yet.";
-    case "RATE_LIMITED":
-      return "Too many preparation requests were made in a short time.";
-    case "VALIDATION_ERROR":
-      return "The generated plan did not pass an automated safety check.";
-    case "LIVE_COMPOSITION_UNAVAILABLE":
-      return "Live plan preparation is not available yet.";
-    case "REVISION_CONFLICT":
-      return "Your coaching details changed while this was being prepared.";
-    case "TEMPORARILY_UNAVAILABLE":
-      return "Plan preparation is temporarily paused.";
-    default:
-      return "The last attempt could not finish.";
-  }
-}
-
-function AiRunProgressTracker({
-  run,
-  maxAttemptsPerRun,
-}: {
-  run: {
-    id: string;
-    kind: string;
-    status: string;
-    attempts?: number;
-    lastError?: string | null;
-    nextAttemptAt?: string | null;
-  };
-  maxAttemptsPerRun: number;
-}) {
-  const [elapsed, setElapsed] = useState(0);
-
-  useEffect(() => {
-    const start = Date.now();
-    const interval = setInterval(() => {
-      setElapsed(Math.floor((Date.now() - start) / 1000));
-    }, 1000);
-    return () => clearInterval(interval);
-  }, [run.id]);
-
-  // S-26: RETRY_WAIT means an attempt already failed — it must never look
-  // like a healthy in-progress run. This branch is visually and textually
-  // distinct from QUEUED/RUNNING below: amber not blue, no spinner claiming
-  // active work, the attempt count against the maximum, and the failure
-  // reason mapped from the server-owned `lastError` code.
-  if (run.status === "RETRY_WAIT") {
-    return (
-      <section
-        role="status"
-        className="sf-glass-card rounded-2xl border border-amber-500/30 bg-amber-950/20 p-5 space-y-3 shadow-lg shadow-amber-500/5"
-      >
-        <div className="flex items-center gap-2.5">
-          <span className="inline-flex h-3 w-3 rounded-full bg-amber-400" />
-          <h2 className="font-semibold text-zinc-100">An attempt did not finish</h2>
-        </div>
-        <p className="text-zinc-300">
-          {describeRunFailureReason(run.lastError)} Steadfast will retry automatically — attempt{" "}
-          {Math.min(run.attempts ?? 1, maxAttemptsPerRun)} of {maxAttemptsPerRun}.
-        </p>
-        {run.nextAttemptAt && (
-          // T-2008/S-33: `nextAttemptAt` is when the run becomes eligible for
-          // its next attempt, not a promise of when it will actually run —
-          // the executor sweep cadence is a daily cron today (S-32 §1 is
-          // undecided), so "scheduled for"/"will retry at" would name a time
-          // the system cannot keep.
-          <p className="text-sm text-amber-200">
-            Eligible to retry after{" "}
-            <time dateTime={run.nextAttemptAt}>
-              {new Date(run.nextAttemptAt).toLocaleTimeString([], {
-                hour: "numeric",
-                minute: "2-digit",
-              })}
-            </time>
-            .
-          </p>
-        )}
-        <p className="text-xs text-zinc-400">
-          You do not need to do anything right now. If every attempt is used without success, this
-          becomes a failed preparation with a retry option.
-        </p>
-      </section>
-    );
-  }
-
-  const pastCeiling = elapsed >= RUN_PROGRESS_ELAPSED_CEILING_SECONDS;
-
-  return (
-    <section className="sf-glass-card rounded-2xl border border-blue-500/30 bg-blue-950/20 p-5 space-y-3 shadow-lg shadow-blue-500/5">
-      <div className="flex flex-wrap items-center justify-between gap-3">
-        <div className="flex items-center gap-2.5">
-          <span className="relative flex h-3 w-3">
-            <span className="animate-ping absolute inline-flex h-full w-full rounded-full bg-blue-400 opacity-75"></span>
-            <span className="relative inline-flex rounded-full h-3 w-3 bg-blue-500"></span>
-          </span>
-          <h2 className="font-semibold text-zinc-100">
-            {run.kind === "INITIAL" ? "Preparing Your Coaching Plan" : "Generating Weekly Review"}
-          </h2>
-        </div>
-        <span className="inline-flex items-center gap-1.5 rounded-full bg-blue-500/15 px-3 py-1 text-xs font-medium text-blue-300 border border-blue-500/30">
-          <span className="h-1.5 w-1.5 rounded-full bg-blue-400 animate-pulse" />
-          {run.status === "QUEUED" ? "Waiting to start" : "In progress"} ({elapsed}s)
-        </span>
-      </div>
-
-      {pastCeiling ? (
-        // S-26: the elapsed-time ceiling. No more claim of specific,
-        // ongoing work — the honest statement is "this is unusual", plus a
-        // next step that does not require staring at the screen.
-        <div className="rounded-xl border border-amber-500/30 bg-amber-500/10 p-4 space-y-2">
-          <p className="text-sm text-amber-100">
-            This is taking longer than the usual 5–15 seconds. It may still finish, but you do not
-            need to keep watching this screen.
-          </p>
-          <p className="text-xs text-zinc-400">
-            Leave and come back later — your request is saved, and this page will show the result
-            when you return.
-          </p>
-        </div>
-      ) : (
-        // S-26: an honest indeterminate indicator — no percentage, no named
-        // stages the backend cannot substantiate (`processManagedRun` is a
-        // single opaque pass; there is no four-step pipeline to report on).
-        <>
-          <div className="h-2.5 w-full overflow-hidden rounded-full bg-zinc-900 border border-white/10">
-            <div className="h-full w-full animate-pulse rounded-full bg-gradient-to-r from-blue-600 via-indigo-500 to-emerald-400" />
-          </div>
-          <p className="text-xs text-zinc-400">
-            The engine runs in the background. Typical preparation completes in 5–15 seconds.
-          </p>
-        </>
-      )}
-    </section>
-  );
-}
+const RUN_STATUS_LABELS: Record<string, string> = {
+  QUEUED: "Waiting to start",
+  RUNNING: "Preparing",
+  RETRY_WAIT: "Waiting to retry",
+  FAILED: "Did not finish",
+  CANCELED: "Canceled",
+  COMPLETED: "Finished",
+};
+const PROPOSAL_STATUS_LABELS: Record<string, string> = {
+  READY: "Ready to review",
+  STALE: "Needs a fresh review",
+  PENDING_FINALIZATION: "Ready for safety checks",
+  HOLD: "On hold",
+  PAUSE_REFER: "Paused",
+  FOCUSED_CLARIFICATION: "More information needed",
+};
+const DOMAIN_LABELS = { NUTRITION: "Nutrition", STRENGTH: "Strength training", CARDIO: "Cardio" };
 
 export function AiCoachExperience({
   initial,
@@ -174,6 +41,22 @@ export function AiCoachExperience({
   path?: string[];
 }) {
   const [view, setView] = useState(initial);
+  const screen = path[0] ?? "home";
+  const navigationRef = useRef<HTMLElement | null>(null);
+  useEffect(() => {
+    const navigation = navigationRef.current;
+    const active = navigation?.querySelector<HTMLElement>('[aria-current="page"]');
+    if (!navigation || !active) return;
+    const outer = navigation.getBoundingClientRect();
+    const item = active.getBoundingClientRect();
+    const offset =
+      item.left < outer.left
+        ? item.left - outer.left - 4
+        : item.right > outer.right
+          ? item.right - outer.right + 4
+          : 0;
+    navigation.scrollBy({ left: offset, behavior: "instant" });
+  }, [screen]);
   const [busy, setBusy] = useState(false);
   const [message, setMessage] = useState("");
   const [error, setError] = useState("");
@@ -185,63 +68,163 @@ export function AiCoachExperience({
   );
   const [consent, setConsent] = useState(false);
   const [pauseConfirmed, setPauseConfirmed] = useState(false);
+  const [pendingAction, setPendingAction] = useState("");
   const keys = useRef(new Map<string, string>());
-  const refresh = useCallback(async () => {
-    const res = await fetch("/api/client/ai-coach/workspace", { cache: "no-store" });
-    const body = await res.json();
-    if (!res.ok) throw new Error(body.error?.message ?? "Could not refresh your coaching state.");
-    setView(body.data as AiWorkspace);
-  }, []);
+  const [connectionError, setConnectionError] = useState("");
+  const [identityChanged, setIdentityChanged] = useState(false);
+  const viewRef = useRef(initial);
+  const busyRef = useRef(false);
+  const actionTarget = useRef<HTMLElement | null>(null);
+  const [actionFeedback, setActionFeedback] = useState<{
+    container: HTMLElement;
+    text: string;
+    error: boolean;
+  } | null>(null);
+  const feedbackHost = useRef<HTMLElement | null>(null);
+  const reader = useRef<ReturnType<typeof createLatestRead<AiWorkspace>> | null>(null);
   useEffect(() => {
-    if (!view.runs.some((run) => ["QUEUED", "RUNNING", "RETRY_WAIT"].includes(run.status))) return;
-    const timer = setInterval(() => {
-      if (!document.hidden)
-        refresh().catch(() =>
-          setError(
-            "Connection interrupted. Your saved run will continue; refresh to check its status."
-          )
+    reader.current = createLatestRead<AiWorkspace>({
+      load: async (signal) => {
+        const res = await fetch("/api/client/ai-coach/workspace", { cache: "no-store", signal });
+        if (!res.ok) {
+          if (res.status === 401 || res.status === 403) setIdentityChanged(true);
+          throw new Error("Could not refresh your coaching state. Please try again.");
+        }
+        const body = await res.json();
+        return body.data as AiWorkspace;
+      },
+      apply: (next) => {
+        if (viewRef.current.workspaceKey && next.workspaceKey !== viewRef.current.workspaceKey) {
+          setIdentityChanged(true);
+          throw new Error("Your account session changed. Reload this page before continuing.");
+        }
+        if (!workspaceCanAdvance(viewRef.current, next)) return;
+        viewRef.current = next;
+        setView(next);
+        setConnectionError("");
+      },
+    });
+    return () => reader.current?.invalidate();
+  }, []);
+  const refresh = useCallback(() => reader.current?.read() ?? Promise.resolve(), []);
+  useEffect(() => {
+    // Route snapshots cannot overtake a newer mutation; re-read through the
+    // same ordered channel instead of copying incoming props over client state.
+    reader.current?.invalidate();
+    if (!busyRef.current)
+      void refresh().catch(() =>
+        setConnectionError("Unable to refresh your coaching status. Please try again.")
+      );
+    return () => reader.current?.invalidate();
+  }, [initial, refresh]);
+  const hasActiveRun = view.runs.some((run) =>
+    ["QUEUED", "RUNNING", "RETRY_WAIT"].includes(run.status)
+  );
+  useEffect(() => {
+    let timer: ReturnType<typeof setTimeout>;
+    let stopped = false;
+    let failures = 0;
+    const poll = async () => {
+      clearTimeout(timer);
+      if (stopped || document.hidden || busyRef.current) return;
+      try {
+        await refresh();
+        failures = 0;
+      } catch {
+        failures += 1;
+        setConnectionError(
+          "Connection interrupted. Your saved request continues. Reconnect to check its status."
         );
-    }, 3000);
-    return () => clearInterval(timer);
-  }, [view.runs, refresh]);
+      }
+      if (!stopped && hasActiveRun) timer = setTimeout(poll, Math.min(3000 * 2 ** failures, 30000));
+    };
+    const onVisibility = () => {
+      if (document.hidden) {
+        clearTimeout(timer);
+        reader.current?.invalidate();
+      } else void poll();
+    };
+    if (hasActiveRun) timer = setTimeout(poll, 3000);
+    document.addEventListener("visibilitychange", onVisibility);
+    window.addEventListener("online", poll);
+    return () => {
+      stopped = true;
+      clearTimeout(timer);
+      reader.current?.invalidate();
+      document.removeEventListener("visibilitychange", onVisibility);
+      window.removeEventListener("online", poll);
+    };
+  }, [hasActiveRun, refresh, busy]);
+  useEffect(
+    () => () => {
+      feedbackHost.current?.remove();
+    },
+    []
+  );
   async function post(url: string, input: Record<string, unknown>) {
     const fingerprint = JSON.stringify({ url, input });
     const requestKey = keys.current.get(fingerprint) ?? crypto.randomUUID();
     keys.current.set(fingerprint, requestKey);
-    const response = await fetch(url, {
-      method: "POST",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ ...input, requestKey }),
-    });
-    const result = await response.json();
-    if (!response.ok)
-      throw new Error(result.error?.message ?? "This change was not confirmed. Please try again.");
+    const result = await postCoachJson(url, { ...input, requestKey });
     keys.current.delete(fingerprint);
-    return result.data;
+    return result;
   }
   async function act(work: () => Promise<unknown>, success: string) {
-    if (busy) return;
+    if (busyRef.current || identityChanged) return;
+    busyRef.current = true;
+    reader.current?.invalidate();
     setBusy(true);
     setError("");
     setMessage("");
+    const target = actionTarget.current;
+    setPendingAction(target?.textContent?.trim() ?? "");
+    feedbackHost.current?.remove();
+    const container = target?.isConnected ? document.createElement("div") : null;
+    if (container) {
+      container.className = "mt-3 w-full basis-full text-sm";
+      target!.parentElement?.appendChild(container);
+      feedbackHost.current = container;
+      setActionFeedback({ container, text: "Saving your request…", error: false });
+    }
     try {
       await work();
       setMessage(success);
-      await refresh();
+      if (container) setActionFeedback({ container, text: success, error: false });
     } catch (err) {
-      setError(
-        err instanceof Error ? err.message : "Connection interrupted. Your inputs are still here."
-      );
+      const text =
+        err instanceof Error ? err.message : "Connection interrupted. Your inputs are still here.";
+      setError(text);
+      if (container) setActionFeedback({ container, text, error: true });
     } finally {
+      reader.current?.invalidate();
+      try {
+        await refresh();
+      } catch {
+        setConnectionError(
+          "Your latest status could not be loaded. Refresh to check it; a confirmed save remains saved."
+        );
+      }
+      busyRef.current = false;
       setBusy(false);
     }
   }
+  const actionLabel = (label: string, pending: string) =>
+    busy && pendingAction === label ? pending : label;
   const command = (input: Record<string, unknown>) =>
     post("/api/client/ai-coach/commands", {
       expectedProfileRevision: view.profileRevision,
       ...input,
     });
-  const screen = path[0] ?? "home";
+  if (identityChanged)
+    return (
+      <section role="alert" className="space-y-4 p-5">
+        <h1 className="text-xl text-zinc-100">Your account session changed</h1>
+        <p className="text-zinc-300">Reload to see the current account before continuing.</p>
+        <a className={`${button} inline-flex`} href="/client">
+          Reload account
+        </a>
+      </section>
+    );
   const liveDisclosure = view.experience.mode === "LIVE" ? view.experience.disclosure : null;
   if (view.experience.mode === "LIVE" && !liveDisclosure) {
     return (
@@ -262,15 +245,42 @@ export function AiCoachExperience({
   }
   const proposal = view.proposals.find((p) => p.id === path[1]);
   const review = view.runs.find((r) => r.id === path[1]);
-  const activeRun = view.runs.find((run) => ["QUEUED", "RUNNING", "RETRY_WAIT"].includes(run.status));
+  const activeRun = view.runs.find((run) =>
+    ["QUEUED", "RUNNING", "RETRY_WAIT"].includes(run.status)
+  );
   const restriction = view.safetyRestriction;
   // Intake is confirmed but the client has not yet made the enrolment consent
   // decision (S-19 dead end 2). Unchanged condition, named so the heading and
   // the body agree about which state is on screen.
-  const awaitingConsent = Boolean(view.confirmedIntake) && (view.origin !== "AI" || !view.consentedAt);
+  const awaitingConsent =
+    Boolean(view.confirmedIntake) && (view.origin !== "AI" || !view.consentedAt);
   const readyProposal = view.proposals.find((p) => p.status === "READY");
   return (
-    <div className="mx-auto max-w-3xl space-y-6">
+    <div
+      className="mx-auto min-w-0 max-w-3xl space-y-6"
+      aria-busy={busy}
+      onClickCapture={(event) => {
+        const target = (event.target as HTMLElement).closest("button");
+        if (target) actionTarget.current = target;
+      }}
+    >
+      {actionFeedback && <ActionFeedback feedback={actionFeedback} />}
+      {connectionError && (
+        <div role="status" className="rounded-xl border border-amber-500/30 p-4 text-amber-200">
+          <p>{connectionError}</p>
+          <button
+            className={`${button} mt-3`}
+            disabled={busy}
+            onClick={() =>
+              void refresh().catch(() =>
+                setConnectionError("Still unable to connect. Please try again.")
+              )
+            }
+          >
+            Refresh status
+          </button>
+        </div>
+      )}
       <header>
         <p className="text-sm font-medium text-blue-400">
           {liveDisclosure ? liveDisclosure.serviceLabel : "Steadfast AI Coach · Synthetic preview"}
@@ -289,20 +299,30 @@ export function AiCoachExperience({
             sessions: "Record your activity",
           }[screen] ?? "Your coaching plan"}
         </h1>
-        <p className="mt-3 text-zinc-400">
+        <p className="mt-3 text-sm leading-relaxed text-zinc-400">
           {liveDisclosure
             ? liveDisclosure.summary
             : "This test experience uses synthetic policies and content. It is not a real health or exercise recommendation, and it is not monitored continuously."}
         </p>
       </header>
-      <nav aria-label="AI coaching" className="flex flex-wrap gap-2">
+      <nav
+        ref={navigationRef}
+        aria-label="AI coaching"
+        className="flex w-full min-w-0 gap-1.5 overflow-x-auto overscroll-x-contain px-1 py-1 [scrollbar-width:none] [&::-webkit-scrollbar]:hidden"
+      >
         {[
+          ["home", "Overview"],
           ["intake", "Intake"],
           ["progress", "Preparation"],
           ["sessions", "Record activity"],
           ["settings", "Settings"],
         ].map(([href, label]) => (
-          <Link key={href} className={button} href={`/client/ai-coach/${href}`}>
+          <Link
+            key={href}
+            aria-current={screen === href ? "page" : undefined}
+            className={`inline-flex min-h-12 shrink-0 items-center whitespace-nowrap rounded-xl border px-3 py-2 text-sm font-medium transition-colors focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-blue-400 active:bg-white/15 ${screen === href ? "border-blue-500/40 bg-blue-500/10 text-blue-200" : "border-transparent text-zinc-400 hover:bg-white/5 hover:text-zinc-100"}`}
+            href={href === "home" ? "/client/ai-coach" : `/client/ai-coach/${href}`}
+          >
             {label}
           </Link>
         ))}
@@ -364,11 +384,14 @@ export function AiCoachExperience({
           )}
         </section>
       )}
+      {["start", "home", "progress"].includes(screen) && (activeRun ?? view.runs[0]) && (
+        <AiRunProgressTracker
+          run={(activeRun ?? view.runs[0])!}
+          maxAttemptsPerRun={view.maxAttemptsPerRun}
+        />
+      )}
       {(screen === "start" || screen === "home") && (
         <>
-          {activeRun && (
-            <AiRunProgressTracker run={activeRun} maxAttemptsPerRun={view.maxAttemptsPerRun} />
-          )}
           {readyProposal && !view.activePlan && (
             <div className="flex flex-wrap items-center justify-between gap-4 rounded-2xl border border-emerald-500/30 bg-emerald-950/20 p-5 shadow-lg shadow-emerald-500/5">
               <div>
@@ -379,7 +402,8 @@ export function AiCoachExperience({
                   Your Coaching Plan Proposal is Ready!
                 </h3>
                 <p className="mt-1 text-sm text-zinc-300">
-                  Your personalized training schedule and measured meal portions are ready to review.
+                  Your personalized training schedule and measured meal portions are ready to
+                  review.
                 </p>
               </div>
               <Link href={`/client/ai-coach/proposals/${readyProposal.id}`} className={primary}>
@@ -396,7 +420,10 @@ export function AiCoachExperience({
                   : "Your next step"}
             </h2>
             {!view.confirmedIntake ? (
-              <Link className={`${primary} inline-flex items-center`} href="/client/ai-coach/intake">
+              <Link
+                className={`${primary} inline-flex items-center`}
+                href="/client/ai-coach/intake"
+              >
                 Complete your intake
               </Link>
             ) : awaitingConsent ? (
@@ -460,7 +487,7 @@ export function AiCoachExperience({
                     )
                   }
                 >
-                  {liveDisclosure?.confirmLabel ?? "Confirm enrollment"}
+                  {busy ? "Confirming…" : (liveDisclosure?.confirmLabel ?? "Confirm enrollment")}
                 </button>
               </>
             ) : (
@@ -477,8 +504,8 @@ export function AiCoachExperience({
                   </select>
                   <span className="mt-1.5 block text-xs text-zinc-400">
                     {mode === "MEALS"
-                      ? "Both options give exact measurements (e.g. 100g rice, 150g chicken). Meal portions lets you plate without daily macro math."
-                      : "Both options give exact measurements. Macro targets also displays daily calorie, protein, carb, and fat totals."}
+                      ? "Meal portions shows the foods and measured amounts in an available meal plan."
+                      : "Macro targets shows daily calorie, protein, carbohydrate, and fat totals. Specific meals are shown only when the plan includes them."}
                   </span>
                 </label>
                 {activeRun ? (
@@ -494,8 +521,11 @@ export function AiCoachExperience({
                     </div>
                   ) : (
                     <div className="flex items-center gap-3 rounded-xl border border-blue-500/30 bg-blue-500/10 px-4 py-3 text-sm text-blue-200">
-                      <span className="inline-block h-4 w-4 animate-spin rounded-full border-2 border-blue-400 border-t-transparent shrink-0" />
-                      <span>Plan preparation in progress. Follow the live tracker above — your proposal will be ready shortly.</span>
+                      <span className="inline-block h-2 w-2 rounded-full bg-blue-400 shrink-0" />
+                      <span>
+                        Your preparation request is saved. See the status above; you can leave and
+                        return.
+                      </span>
                     </div>
                   )
                 ) : restriction?.planRequestBlocked ? (
@@ -526,7 +556,11 @@ export function AiCoachExperience({
                       )
                     }
                   >
-                    {view.activePlan ? "Request this week’s review" : "Prepare initial proposal"}
+                    {busy
+                      ? "Saving request…"
+                      : view.activePlan
+                        ? "Request this week’s review"
+                        : "Prepare initial proposal"}
                   </button>
                 )}
                 {view.activePlan && !activeRun && !restriction?.planRequestBlocked && (
@@ -546,7 +580,7 @@ export function AiCoachExperience({
                       )
                     }
                   >
-                    Preview presentation change
+                    {actionLabel("Preview presentation change", "Saving request…")}
                   </button>
                 )}
               </>
@@ -573,7 +607,8 @@ export function AiCoachExperience({
           {view.runs.slice(0, 3).map((run) => (
             <div key={run.id} className="rounded-xl border border-white/10 p-4">
               <p className="text-zinc-100">
-                {run.kind.replaceAll("_", " ")} · {run.status.replaceAll("_", " ")}
+                {RUN_KIND_LABELS[run.kind] ?? "Plan preparation"} ·{" "}
+                {RUN_STATUS_LABELS[run.status] ?? "Status unavailable"}
               </p>
               {run.failureMessage && <p className="mt-2 text-zinc-400">{run.failureMessage}</p>}
               {run.status === "FAILED" && (
@@ -587,7 +622,7 @@ export function AiCoachExperience({
                     )
                   }
                 >
-                  Retry preparation
+                  {actionLabel("Retry preparation", "Saving retry…")}
                 </button>
               )}
             </div>
@@ -599,15 +634,7 @@ export function AiCoachExperience({
               href={`/client/ai-coach/proposals/${p.id}`}
             >
               <span>Plan proposal</span>
-              <span>
-                {p.status === "READY"
-                  ? "Ready to review"
-                  : p.status === "STALE"
-                    ? "Needs a fresh review"
-                    : p.status === "PENDING_FINALIZATION"
-                      ? "Ready for safety checks"
-                      : p.status.replaceAll("_", " ").toLowerCase()}
-              </span>
+              <span>{PROPOSAL_STATUS_LABELS[p.status] ?? "Status unavailable"}</span>
             </Link>
           ))}
         </section>
@@ -646,6 +673,7 @@ export function AiCoachExperience({
                     </summary>
                     <PlanDisplay
                       plan={view.activePlan.payload}
+                      presentation={view.activePlan.presentation}
                       portionsOnly={
                         (view.confirmedIntake as { trackingPreference?: string } | null)
                           ?.trackingPreference === "PORTIONS_ONLY"
@@ -659,8 +687,9 @@ export function AiCoachExperience({
                       ?.trackingPreference === "PORTIONS_ONLY"
                   }
                   plan={proposal.payload}
+                  presentation={proposal.presentation}
                 />
-                <div className="flex gap-3">
+                <div className="flex flex-wrap gap-3">
                   <button
                     className={primary}
                     disabled={busy}
@@ -678,7 +707,7 @@ export function AiCoachExperience({
                       )
                     }
                   >
-                    Accept proposal
+                    {actionLabel("Accept proposal", "Accepting…")}
                   </button>
                   <button
                     className={button}
@@ -690,7 +719,7 @@ export function AiCoachExperience({
                       )
                     }
                   >
-                    Decline
+                    {actionLabel("Decline", "Declining…")}
                   </button>
                 </div>
               </>
@@ -700,14 +729,39 @@ export function AiCoachExperience({
                   {proposal.status === "STALE"
                     ? "Your coaching state changed. Request a fresh proposal from Overview."
                     : proposal.status === "PENDING_FINALIZATION"
-                      ? "Run the server-owned safety, evidence, catalog and constrained-provider checks before any instructions are shown."
+                      ? "Your proposal is ready for its final checks. Instructions appear only after these checks finish."
                       : proposal.status === "FOCUSED_CLARIFICATION"
                         ? (proposal.authorization?.clarification?.text ??
                           "A specific answer is still required. Your current plan remains unchanged.")
                         : proposal.status === "PAUSE_REFER"
-                          ? "This proposal is paused. Follow the reviewed next step before requesting another proposal."
-                          : "The deterministic policy has placed this proposal on hold. Your current plan remains unchanged."}
+                          ? "This proposal is paused. Your current plan remains unchanged."
+                          : "This proposal is on hold. Your current plan remains unchanged."}
                 </p>
+                {proposal.nextAction && (
+                  <div className="space-y-2">
+                    <p>{proposal.nextAction.text}</p>
+                    <p className="text-sm text-zinc-400">
+                      {proposal.nextAction.nonMonitoringStatement}
+                    </p>
+                  </div>
+                )}
+                {proposal.status === "FOCUSED_CLARIFICATION" &&
+                  proposal.authorization.reasonCodes.includes("GATE_REQUIRED_INPUT_MISSING") && (
+                    <Link
+                      className={`${button} inline-flex items-center`}
+                      href="/client/ai-coach/intake"
+                    >
+                      Review intake answers
+                    </Link>
+                  )}
+                {proposal.status !== "PENDING_FINALIZATION" && (
+                  <Link
+                    className={`${button} inline-flex items-center`}
+                    href={proposal.status === "STALE" ? "/client/ai-coach" : "/client/profile"}
+                  >
+                    {proposal.status === "STALE" ? "Return to overview" : "Account and support"}
+                  </Link>
+                )}
                 {proposal.status === "PENDING_FINALIZATION" && (
                   <button
                     className={primary}
@@ -719,7 +773,7 @@ export function AiCoachExperience({
                       )
                     }
                   >
-                    Run final safety checks
+                    {actionLabel("Run final safety checks", "Checking…")}
                   </button>
                 )}
               </div>
@@ -794,7 +848,7 @@ export function AiCoachExperience({
               )
             }
           >
-            Confirm pause
+            {actionLabel("Confirm pause", "Pausing…")}
           </button>
           <a href="/api/client/ai-coach/export" className={`${button} block`}>
             Download my AI coaching data
@@ -825,6 +879,7 @@ export function AiCoachExperience({
                 ?.trackingPreference === "PORTIONS_ONLY"
             }
             plan={view.activePlan.payload}
+            presentation={view.activePlan.presentation}
             substitutions={view.substitutions}
             busy={busy}
             onSubstitute={(substitution) =>
@@ -844,5 +899,21 @@ export function AiCoachExperience({
         </section>
       )}
     </div>
+  );
+}
+
+function ActionFeedback({
+  feedback,
+}: {
+  feedback: { container: HTMLElement; text: string; error: boolean };
+}) {
+  return createPortal(
+    <p
+      role={feedback.error ? "alert" : "status"}
+      className={feedback.error ? "text-red-300" : "text-blue-200"}
+    >
+      {feedback.text}
+    </p>,
+    feedback.container
   );
 }

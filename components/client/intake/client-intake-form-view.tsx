@@ -1,8 +1,10 @@
 "use client";
 
-import { useState, useCallback, useRef, useMemo } from "react";
+import { useState, useRef, useMemo, useEffect } from "react";
 import { saveClientIntakeDraft } from "@/app/actions/intake";
 import Link from "next/link";
+import { useRouter } from "next/navigation";
+import { createDraftSaveQueue } from "@/lib/client/draft-save-queue";
 import type { IntakeFormSection, IntakeAnswersShape } from "@/lib/intake-form-defaults";
 
 type Props = {
@@ -10,9 +12,10 @@ type Props = {
     coachName: string;
     existingAnswers: Record<string, unknown> | null;
     sections: IntakeFormSection[];
+    initialRevision: string;
 };
 
-type SaveState = "idle" | "saving" | "saved" | "error";
+type SaveState = "idle" | "dirty" | "saving" | "saved" | "error";
 
 const SECTION_ICONS = [
     <svg key="1" xmlns="http://www.w3.org/2000/svg" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round" strokeLinejoin="round"><path d="M19 21v-2a4 4 0 0 0-4-4H9a4 4 0 0 0-4 4v2"/><circle cx="12" cy="7" r="4"/></svg>,
@@ -21,7 +24,7 @@ const SECTION_ICONS = [
     <svg key="4" xmlns="http://www.w3.org/2000/svg" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round" strokeLinejoin="round"><path d="M12 20h9"/><path d="M16.5 3.5a2.12 2.12 0 0 1 3 3L7 19l-4 1 1-4Z"/></svg>,
 ];
 
-export function ClientIntakeFormView({ requestId, coachName, existingAnswers, sections }: Props) {
+export function ClientIntakeFormView({ requestId, coachName, existingAnswers, sections, initialRevision }: Props) {
     const [answers, setAnswers] = useState<Record<string, string>>(() => {
         const flat: Record<string, string> = {};
         const existing = existingAnswers as IntakeAnswersShape | null;
@@ -35,36 +38,58 @@ export function ClientIntakeFormView({ requestId, coachName, existingAnswers, se
         return flat;
     });
 
+    const router = useRouter();
     const [saveState, setSaveState] = useState<SaveState>("idle");
+    const [saveError, setSaveError] = useState("");
     const timerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
-
-    const buildAnswersShape = useCallback((): IntakeAnswersShape => ({
-        sections: sections.map((sec) => ({
-            sectionId: sec.id, sectionTitle: sec.title,
-            answers: sec.questions.map((q) => ({ questionId: q.id, questionLabel: q.label, value: answers[q.id] ?? "" })),
-        })),
-        _savedAt: Date.now(),
-    }), [sections, answers]);
-
-    const doSave = useCallback(async () => {
-        setSaveState("saving");
-        try {
-            const shape = buildAnswersShape();
-            await saveClientIntakeDraft({ requestId, answers: shape as unknown as Record<string, unknown> });
-            setSaveState("saved");
-            setTimeout(() => setSaveState("idle"), 2500);
-        } catch {
-            setSaveState("error");
-            setTimeout(() => setSaveState("idle"), 3000);
-        }
-    }, [requestId, buildAnswersShape]);
-
-    const scheduleAutoSave = useCallback(() => {
+    const answersRef = useRef(answers);
+    const [queue] = useState(() => createDraftSaveQueue({
+        initial: answers,
+        revision: initialRevision,
+        onState: setSaveState,
+        save: async (snapshot: Record<string, string>, revision: string) => {
+            const shape: IntakeAnswersShape = {
+                sections: sections.map(sec => ({ sectionId: sec.id, sectionTitle: sec.title,
+                    answers: sec.questions.map(q => ({ questionId: q.id, questionLabel: q.label, value: snapshot[q.id] ?? "" })) })),
+                _savedAt: Date.now(),
+            };
+            const result = await saveClientIntakeDraft({ requestId, answers: shape as unknown as Record<string, unknown>, expectedRevision: revision });
+            if (!result.success) {
+                setSaveError("These answers changed in another session. Your edits are still here. Keep a copy of your changes before reloading to review the latest answers.");
+                throw new Error("STALE_DRAFT");
+            }
+            return result.revision;
+        },
+    }));
+    async function saveNow() {
         if (timerRef.current) clearTimeout(timerRef.current);
-        timerRef.current = setTimeout(() => doSave(), 800);
-    }, [doSave]);
-
-    const set = (qId: string, value: string) => { setAnswers(p => ({ ...p, [qId]: value })); scheduleAutoSave(); };
+        try { await queue.flush(); setSaveError(""); return true; }
+        catch { setSaveError(current => current || "Your latest changes could not be saved. They are still here. Check your connection and retry."); return false; }
+    }
+    useEffect(() => {
+        const guard = (event: BeforeUnloadEvent) => { if (queue.dirty) { event.preventDefault(); event.returnValue = ""; } };
+        const leave = (event: MouseEvent) => {
+            const link = (event.target as Element).closest?.("a[href]") as HTMLAnchorElement | null;
+            if (!link || !queue.dirty || event.defaultPrevented || event.metaKey || event.ctrlKey || event.shiftKey || event.altKey || link.target === "_blank") return;
+            if (link.origin !== window.location.origin) return;
+            event.preventDefault();
+            void queue.flush().then(() => router.push(link.pathname + link.search + link.hash)).catch(() => {
+                setSaveError(current => current || "Changes are not saved. Retry before leaving this page.");
+            });
+        };
+        window.addEventListener("beforeunload", guard);
+        document.addEventListener("click", leave, true);
+        return () => { if (timerRef.current) clearTimeout(timerRef.current); window.removeEventListener("beforeunload", guard); document.removeEventListener("click", leave, true); };
+    }, [queue, router]);
+    const set = (qId: string, value: string) => {
+        const snapshot = { ...answersRef.current, [qId]: value };
+        answersRef.current = snapshot;
+        setAnswers(snapshot);
+        setSaveError("");
+        queue.update(snapshot);
+        if (timerRef.current) clearTimeout(timerRef.current);
+        timerRef.current = setTimeout(() => { void saveNow(); }, 800);
+    };
 
     const filledCount = useMemo(() => sections.flatMap(s => s.questions).filter(q => answers[q.id]?.trim()).length, [sections, answers]);
     const totalCount = useMemo(() => sections.flatMap(s => s.questions).length, [sections]);
@@ -75,18 +100,18 @@ export function ClientIntakeFormView({ requestId, coachName, existingAnswers, se
             {/* ── Sticky header ── */}
             <div className="sticky top-0 z-20 -mx-4 bg-[#0a0f1e]/95 backdrop-blur-xl px-4 pt-3 pb-2 border-b border-white/[0.04]">
                 <div className="flex items-center justify-between gap-4 mb-2">
-                    <Link href="/client" className="group flex items-center gap-1.5 text-sm text-zinc-500 hover:text-zinc-200 transition-colors">
+                    <Link href="/client" className="group flex min-h-12 items-center gap-1.5 text-sm text-zinc-500 hover:text-zinc-200 transition-colors">
                         <svg xmlns="http://www.w3.org/2000/svg" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" className="transition-transform group-hover:-translate-x-0.5"><path d="M15 18l-6-6 6-6"/></svg>
                         Dashboard
                     </Link>
                     <div className="flex items-center gap-3">
                         <span className="text-xs tabular-nums text-zinc-500">{filledCount}/{totalCount}</span>
-                        <span className={`text-xs font-medium transition-colors ${
+                        <span role="status" className={`text-xs font-medium transition-colors ${
                             saveState === "saving" ? "text-amber-400" :
                             saveState === "saved" ? "text-emerald-400" :
-                            saveState === "error" ? "text-red-400" : "text-transparent"
+                            saveState === "error" ? "text-red-400" : saveState === "dirty" ? "text-amber-300" : "text-transparent"
                         }`}>
-                            {saveState === "saving" ? "Saving…" : saveState === "saved" ? "✓ Saved" : saveState === "error" ? "Failed" : "·"}
+                            {saveState === "saving" ? "Saving…" : saveState === "saved" ? "✓ Saved" : saveState === "error" ? "Not saved" : saveState === "dirty" ? "Unsaved changes" : "·"}
                         </span>
                     </div>
                 </div>
@@ -101,6 +126,7 @@ export function ClientIntakeFormView({ requestId, coachName, existingAnswers, se
                 <p className="text-sm text-zinc-500 mt-0.5">For {coachName} · Auto-saves as you type</p>
             </div>
 
+            {saveError && <div role="alert" className="rounded-xl border border-red-500/30 p-4 text-sm text-red-200"><p>{saveError}</p><button type="button" className="mt-2 min-h-12 rounded-xl border px-4" onClick={() => { void saveNow(); }}>Retry save</button></div>}
             {/* ── Sections ── */}
             {sections.map((section, sIdx) => (
                 <section key={section.id} className="rounded-2xl border border-white/[0.06] bg-gradient-to-b from-white/[0.025] to-transparent overflow-hidden">
@@ -150,10 +176,10 @@ export function ClientIntakeFormView({ requestId, coachName, existingAnswers, se
                         <svg xmlns="http://www.w3.org/2000/svg" width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" className="text-emerald-400"><path d="M20 6 9 17l-5-5" /></svg>
                     </div>
                     <div>
-                        <p className="text-sm font-medium text-zinc-200">Your answers are saved automatically</p>
-                        <p className="text-[13px] text-zinc-500 mt-1">Your coach can see your responses in real-time.</p>
+                        <p className="text-sm font-medium text-zinc-200">Changes save automatically when connected</p>
+                        <p className="text-[13px] text-zinc-500 mt-1">Wait for “Saved” before closing this page. Your coach sees saved responses.</p>
                     </div>
-                    <Link href="/client" className="inline-flex items-center gap-1.5 rounded-xl bg-zinc-800/80 border border-white/[0.06] px-6 py-3 text-sm font-semibold text-zinc-200 hover:bg-zinc-700 transition-all">
+                    <Link href="/client" className="inline-flex min-h-12 items-center gap-1.5 rounded-xl bg-zinc-800/80 border border-white/[0.06] px-6 py-3 text-sm font-semibold text-zinc-200 hover:bg-zinc-700 transition-all">
                         <svg xmlns="http://www.w3.org/2000/svg" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round"><path d="M15 18l-6-6 6-6"/></svg>
                         Back to Dashboard
                     </Link>

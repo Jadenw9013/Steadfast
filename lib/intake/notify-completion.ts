@@ -1,3 +1,4 @@
+import { emailLink } from "@/lib/email/urls";
 import { db } from "@/lib/db";
 import { getClientProvider } from "@/lib/queries/client-provider";
 
@@ -22,15 +23,17 @@ export async function notifyCurrentCoachOfIntakeCompletion(client: {
   try {
     const provider = await getClientProvider(client.id);
     if (provider.origin !== "HUMAN" || provider.resolutionRequired || !provider.coachId) return;
-    const coach = await db.user.findUnique({ where: { id: provider.coachId }, select: { email: true } });
+    const coach = await db.user.findUnique({
+      where: { id: provider.coachId },
+      select: { email: true },
+    });
     if (!coach) return;
     const clientName = `${client.firstName ?? ""} ${client.lastName ?? ""}`.trim() || client.email;
     const { sendEmail } = await import("@/lib/email/sendEmail");
     sendEmail({
       to: coach.email,
       subject: `${clientName} completed their intake`,
-      html: `<p><strong>${clientName}</strong> has submitted their intake questionnaire. <a href="${process.env.NEXT_PUBLIC_APP_URL}/coach/clients/${client.id}">Review it here</a>.</p>`,
-      text: `${clientName} has submitted their intake questionnaire.`,
+      text: `${clientName} has submitted their intake questionnaire.\n\nReview it here:\n${emailLink(`/coach/clients/${client.id}`)}`,
     }).catch(console.error);
   } catch {
     // Notification failure must not break the response.

@@ -489,6 +489,7 @@ function MealPlanShell({
     () => new Set(adherence?.completedMeals ?? [])
   );
   const [isPending, startTransition] = useTransition();
+  const [adherenceError, setAdherenceError] = useState("");
 
   const view = resolveClientPlanView({
     planMode: mealPlan.planMode,
@@ -565,6 +566,8 @@ function MealPlanShell({
 
   function handleMealToggle(mealName: string, index: number) {
     if (!adherence?.date) return;
+    if (isPending) return;
+    setAdherenceError("");
     const alreadyDone = completedMeals.has(mealName);
     const next = !alreadyDone;
     setCompletedMeals((prev) => {
@@ -573,18 +576,17 @@ function MealPlanShell({
       return s;
     });
     startTransition(async () => {
+      try {
       const result = await toggleMealCheckoff({
         date: adherence.date,
         mealNameSnapshot: mealName,
         displayOrder: index,
         completed: next,
       });
-      if (result?.error) {
-        setCompletedMeals((prev) => {
-          const s = new Set(prev);
-          if (alreadyDone) s.add(mealName); else s.delete(mealName);
-          return s;
-        });
+      if (result?.error) throw new Error("CHECKOFF_FAILED");
+      } catch {
+        setCompletedMeals(prev => { const nextSet = new Set(prev); if (alreadyDone) nextSet.add(mealName); else nextSet.delete(mealName); return nextSet; });
+        setAdherenceError("Your meal check could not be saved. Please try again.");
       }
     });
   }
@@ -624,6 +626,7 @@ function MealPlanShell({
   if (view.body === "EMPTY") {
     return (
       <div className="space-y-3">
+      {adherenceError && <p role="alert" className="rounded-xl border border-red-500/30 p-3 text-sm text-red-200">{adherenceError}</p>}
         <PlanEmptyCard
           title="This week's plan isn't ready yet"
           body="Your coach has published this week but hasn't added meals to it yet."

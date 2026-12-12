@@ -35,6 +35,7 @@ import { activateTestLiveRelease, deactivateTestLiveRelease } from "../helpers/a
 import { AiClientSurface } from "@/components/ai-coach/client-surface";
 import { AiCoachingChooser } from "@/components/ai-coach/coaching-chooser";
 import ClientDashboard from "@/app/client/page";
+import { TodayPlanCards } from "@/components/client/today-plan-cards";
 import { CheckInForm } from "@/components/check-in/check-in-form";
 import ClientPlanPage from "@/app/client/plan/page";
 import ClientTrainingPage from "@/app/client/training/page";
@@ -318,7 +319,13 @@ suite("S-34 — /client coaching chooser (degrade rule, population regressions, 
     const tree = await ClientDashboard();
     expect(findNode(tree, AiCoachingChooser)).toBeNull();
     expect(findNode(tree, AiClientSurface)).toBeNull();
-    expect(findAllByHref(tree, "/client/meal-plan").length).toBeGreaterThan(0);
+    // The page returns this component as an unrendered element; its links
+    // are not props.children until React renders the actual plan card.
+    const planCards = findNode(tree, TodayPlanCards);
+    expect(planCards).not.toBeNull();
+    expect(planCards.props.hasMealPlan).toBe(true);
+    const planHtml = renderToStaticMarkup(createElement(TodayPlanCards, planCards.props));
+    expect(planHtml).toContain('href="/client/meal-plan"');
 
     const provider = await getClientProvider(client.id);
     expect(provider.aiDiscovery).toBeNull();

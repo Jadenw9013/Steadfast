@@ -1,3 +1,4 @@
+import { intakeAnswerRevision, clientVisibleIntakeAnswers } from "@/lib/intake/answer-revision";
 import { getCurrentDbUser } from "@/lib/auth/roles";
 import { db } from "@/lib/db";
 import { notFound } from "next/navigation";
@@ -31,7 +32,7 @@ export default async function ClientIntakePage({ params }: { params: Promise<{ r
 
     const isOwner =
         request.prospectId === user.id ||
-        request.prospectEmail?.toLowerCase() === user.email?.toLowerCase();
+        Boolean(request.prospectEmail && user.email && request.prospectEmail.toLowerCase() === user.email.toLowerCase());
     if (!isOwner) notFound();
 
     const coachName = `${request.coachProfile.user.firstName ?? ""} ${request.coachProfile.user.lastName ?? ""}`.trim() || "Your Coach";
@@ -50,7 +51,8 @@ export default async function ClientIntakePage({ params }: { params: Promise<{ r
             <ClientIntakeFormView
                 requestId={requestId}
                 coachName={coachName}
-                existingAnswers={existingAnswers}
+                existingAnswers={clientVisibleIntakeAnswers(existingAnswers)}
+                initialRevision={intakeAnswerRevision(existingAnswers)}
                 sections={sections}
             />
         </div>

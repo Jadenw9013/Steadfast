@@ -2,6 +2,7 @@
 
 import { assertMessagingAllowed } from "@/lib/messages/permissions";
 import { z } from "zod";
+import { messageEmailDestination } from "@/lib/email/urls";
 import { getCurrentDbUser } from "@/lib/auth/roles";
 import { db } from "@/lib/db";
 import { parseWeekStartDate } from "@/lib/utils/date";
@@ -74,17 +75,25 @@ export async function sendMessage(input: unknown) {
   revalidatePath("/client", "layout");
 
   try {
-    const senderName = user.firstName || (user.activeRole === "COACH" ? "Your coach" : "Your client");
+    const senderName =
+      user.firstName || (user.activeRole === "COACH" ? "Your coach" : "Your client");
     if (user.activeRole === "COACH") {
       const { notifyCoachMessage } = await import("@/lib/sms/notify");
       notifyCoachMessage(clientId).catch(console.error);
 
       // Background email to client (preference-gated)
-      const client = await db.user.findUnique({ where: { id: clientId }, select: { email: true, firstName: true, emailCoachMessages: true, pushCoachMessages: true } });
+      const client = await db.user.findUnique({
+        where: { id: clientId },
+        select: { email: true, firstName: true, emailCoachMessages: true, pushCoachMessages: true },
+      });
       if (client?.email && client.emailCoachMessages) {
         const { sendEmail } = await import("@/lib/email/sendEmail");
         const { newMessageEmail } = await import("@/lib/email/templates");
-        const email = newMessageEmail(client.firstName || "there", senderName, "/client/messages");
+        const email = newMessageEmail(
+          client.firstName || "there",
+          senderName,
+          messageEmailDestination("CLIENT", clientId)
+        );
         sendEmail({ to: client.email, ...email }).catch(console.error);
       }
       // Background push to client (preference-gated)
@@ -99,11 +108,23 @@ export async function sendMessage(input: unknown) {
         notifyClientMessage(assignment.coachId, senderName).catch(console.error);
 
         // Background email to coach (preference-gated)
-        const coach = await db.user.findUnique({ where: { id: assignment.coachId }, select: { email: true, firstName: true, emailClientMessages: true, pushClientMessages: true } });
+        const coach = await db.user.findUnique({
+          where: { id: assignment.coachId },
+          select: {
+            email: true,
+            firstName: true,
+            emailClientMessages: true,
+            pushClientMessages: true,
+          },
+        });
         if (coach?.email && coach.emailClientMessages) {
           const { sendEmail } = await import("@/lib/email/sendEmail");
           const { newMessageEmail } = await import("@/lib/email/templates");
-          const email = newMessageEmail(coach.firstName || "Coach", senderName, "/coach");
+          const email = newMessageEmail(
+            coach.firstName || "Coach",
+            senderName,
+            messageEmailDestination("COACH", user.id)
+          );
           sendEmail({ to: coach.email, ...email }).catch(console.error);
         }
         // Background push to coach (preference-gated)

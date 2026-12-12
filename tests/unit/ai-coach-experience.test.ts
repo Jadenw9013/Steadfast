@@ -77,6 +77,20 @@ describe("AI client screen states", () => {
     const current = renderToStaticMarkup(
       createElement(PlanDisplay, {
         plan,
+        presentation: {
+          synthetic: true,
+          foods: Object.fromEntries(
+            (plan.meals?.days ?? []).flatMap((day) =>
+              day.meals.flatMap((meal) =>
+                meal.ingredients.map((food) => [
+                  `${food.catalogVersion}:${food.foodId}`,
+                  "Synthetic test ingredient",
+                ])
+              )
+            )
+          ),
+          exercises: {},
+        },
         substitutions: [
           {
             day: 1,
@@ -89,7 +103,7 @@ describe("AI client screen states", () => {
       })
     );
     expect(current).toContain("Propose an equivalent swap");
-    expect(current).toContain("Weekly ingredient quantities");
+    expect(current).toContain("Ingredient quantities across this plan");
     expect(renderToStaticMarkup(createElement(PlanDisplay, { plan }))).not.toContain(
       "Propose an equivalent swap"
     );
@@ -113,25 +127,46 @@ describe("AI client screen states", () => {
     const v1Intake = {
       ...initial,
       confirmedIntake: {
-        goal: "GENERAL_FITNESS", experienceLevel: "NEW", trainingDaysPerWeek: 3,
-        equipmentAccess: ["NONE"], allergies: [], dietaryRestrictions: [],
-        foodBudgetLevel: "LOW", trackingPreference: "NUMBERS_VISIBLE", unitsPreference: "METRIC",
+        goal: "GENERAL_FITNESS",
+        experienceLevel: "NEW",
+        trainingDaysPerWeek: 3,
+        equipmentAccess: ["NONE"],
+        allergies: [],
+        dietaryRestrictions: [],
+        foodBudgetLevel: "LOW",
+        trackingPreference: "NUMBERS_VISIBLE",
+        unitsPreference: "METRIC",
       },
     };
     expect(() =>
-      renderToStaticMarkup(createElement(AiCoachExperience, { initial: v1Intake, path: ["intake"] }))
+      renderToStaticMarkup(
+        createElement(AiCoachExperience, { initial: v1Intake, path: ["intake"] })
+      )
     ).not.toThrow();
 
     const v2Intake = {
       ...initial,
       confirmedIntake: {
         intakeVersion: 2,
-        goal: "GENERAL_FITNESS", experienceLevel: "NEW", trainingDaysPerWeek: 3,
-        equipmentAccess: ["NONE"], allergies: [], dietaryRestrictions: [],
-        foodBudgetLevel: "LOW", trackingPreference: "NUMBERS_VISIBLE", unitsPreference: "METRIC",
-        ageStatus: "CONFIRMED", ageYears: 30,
+        goal: "GENERAL_FITNESS",
+        experienceLevel: "NEW",
+        trainingDaysPerWeek: 3,
+        equipmentAccess: ["NONE"],
+        allergies: [],
+        dietaryRestrictions: [],
+        foodBudgetLevel: "LOW",
+        trackingPreference: "NUMBERS_VISIBLE",
+        unitsPreference: "METRIC",
+        ageStatus: "CONFIRMED",
+        ageYears: 30,
         allergenDeclarations: { status: "UNKNOWN", noKnownAllergens: false, items: [] },
-        dietaryPattern: { pattern: "OMNIVORE", otherLabel: null, mandatory: false, reason: "PREFERENCE", status: "CONFIRMED" },
+        dietaryPattern: {
+          pattern: "OMNIVORE",
+          otherLabel: null,
+          mandatory: false,
+          reason: "PREFERENCE",
+          status: "CONFIRMED",
+        },
       },
     };
     const v2Html = renderToStaticMarkup(
@@ -170,7 +205,7 @@ describe("AI client screen states", () => {
     const html = renderToStaticMarkup(
       createElement(AiCoachExperience, { initial: view, path: ["proposals", "pending"] })
     );
-    expect(html).toContain("Run the server-owned safety");
+    expect(html).toContain("Your proposal is ready for its final checks");
     expect(html).toContain("Run final safety checks");
     expect(html).not.toContain("Accept proposal");
     expect(html).not.toContain("kcal/day");
@@ -317,7 +352,9 @@ describe("T-2030 bounded explanation prose — proposal screen render states", (
     const html = renderToStaticMarkup(
       createElement(AiCoachExperience, { initial: view, path: ["proposals", "prop-1"] })
     );
-    expect(html).toContain("A specific answer is still required. Your current plan remains unchanged.");
+    expect(html).toContain(
+      "A specific answer is still required. Your current plan remains unchanged."
+    );
   });
 
   it("(d-accepted) FOCUSED_CLARIFICATION with validated clarification text: renders the validated text instead of the template", () => {
@@ -414,11 +451,13 @@ describe("S-26 — a run that has failed an attempt renders as failed, not as pr
         },
       ],
     };
-    const html = renderToStaticMarkup(createElement(AiCoachExperience, { initial: view, path: [] }));
+    const html = renderToStaticMarkup(
+      createElement(AiCoachExperience, { initial: view, path: [] })
+    );
     // The RETRY_WAIT-specific copy is present...
     expect(html).toContain("An attempt did not finish");
-    expect(html).toContain("attempt 2 of 3");
-    expect(html).toContain("environment isn&#x27;t fully set up for AI coaching yet.");
+    expect(html).toContain("Attempts used: 2 of 3");
+    expect(html).toContain("AI coaching is not fully set up in this environment yet.");
     // ...and none of the in-progress language, the fictional named stages, or
     // the raw server-owned error code, ever renders.
     expect(html).not.toContain(inProgressCopy);
@@ -467,7 +506,9 @@ describe("S-26 — a run that has failed an attempt renders as failed, not as pr
         },
       ],
     };
-    const html = renderToStaticMarkup(createElement(AiCoachExperience, { initial: view, path: [] }));
+    const html = renderToStaticMarkup(
+      createElement(AiCoachExperience, { initial: view, path: [] })
+    );
     expect(html).toContain("Eligible to retry after");
     expect(html).not.toContain("scheduled for");
     expect(html).not.toContain("will retry at");
@@ -506,8 +547,10 @@ describe("S-26 — a run that has failed an attempt renders as failed, not as pr
         },
       ],
     };
-    const html = renderToStaticMarkup(createElement(AiCoachExperience, { initial: view, path: [] }));
-    expect(html).toContain("Waiting to start");
+    const html = renderToStaticMarkup(
+      createElement(AiCoachExperience, { initial: view, path: [] })
+    );
+    expect(html).toContain("Waiting for preparation to start");
     expect(html).not.toContain("Metabolic Profiling");
     expect(html).not.toContain("Nutrition Optimization");
     expect(html).not.toContain("Training Periodization");

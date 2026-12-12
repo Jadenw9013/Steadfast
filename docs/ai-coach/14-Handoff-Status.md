@@ -14,6 +14,15 @@ anywhere in this codebase — every numeric threshold, food, exercise and
 policy version introduced so far is explicitly marked SYNTHETIC/FIXTURE in
 its source file and is not fit to show a real user.
 
+## Mobile UX update — 2026-12-11
+
+The mobile release adds bounded workspace reads, truthful persisted-time preparation states,
+local action recovery, version-bound catalog display names and reviewed next-action text.
+Workspace DTO fields `workspaceKey`, `activePlan.presentation`, `proposals[].presentation` and
+`proposals[].nextAction` are additive; schemaVersion remains 1 and native clients retain existing
+fields. No provider, clinical, governance or activation permission changes are included.
+See [release evidence and device limitations](../mobile-ux/release-2026-12-11.md).
+
 ## Current takeover status — read before the historical log
 
 **S-29 (2026-10-02): `evidence[].status` is now derived provenance, not a hardcoded guess, and no real client could

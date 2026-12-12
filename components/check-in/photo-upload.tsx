@@ -1,6 +1,6 @@
 "use client";
 
-import { useRef, useState } from "react";
+import { useRef, useState, useEffect } from "react";
 import { MAX_CHECKIN_PHOTOS } from "@/lib/validations/check-in";
 
 const MAX_FILE_SIZE = 5 * 1024 * 1024; // 5 MB
@@ -16,6 +16,19 @@ function formatSize(bytes: number): string {
   if (bytes < 1024) return `${bytes} B`;
   if (bytes < 1024 * 1024) return `${(bytes / 1024).toFixed(0)} KB`;
   return `${(bytes / (1024 * 1024)).toFixed(1)} MB`;
+}
+
+function PhotoPreview({ file, index }: { file: File; index: number }) {
+  const imageRef = useRef<HTMLImageElement>(null);
+  useEffect(() => {
+    const url = URL.createObjectURL(file);
+    const image = imageRef.current;
+    if (image) image.src = url;
+    return () => { if (image) image.removeAttribute("src"); URL.revokeObjectURL(url); };
+  }, [file]);
+  // Local object URLs only; never persist a health photo or its URL in browser storage.
+  // eslint-disable-next-line @next/next/no-img-element
+  return <img ref={imageRef} alt={`Preview ${index + 1}`} className="aspect-square w-full rounded-xl border border-white/10 bg-zinc-800 object-cover" />;
 }
 
 export function PhotoUpload({
@@ -89,16 +102,11 @@ export function PhotoUpload({
         <div className="grid grid-cols-3 gap-3">
           {files.map((file, i) => (
             <div key={i} className="group relative">
-              {/* eslint-disable-next-line @next/next/no-img-element */}
-              <img
-                src={URL.createObjectURL(file)}
-                alt={`Preview ${i + 1}`}
-                className="aspect-square w-full rounded-xl border border-white/10 object-cover"
-              />
+              <PhotoPreview file={file} index={i} />
               <button
                 type="button"
                 onClick={() => removeFile(i)}
-                className="absolute -right-2 -top-2 flex h-7 w-7 items-center justify-center rounded-full bg-zinc-900 text-xs font-bold text-white shadow-md transition-all hover:bg-red-600 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-zinc-500"
+                className="absolute -right-2 -top-2 flex h-12 w-12 items-center justify-center rounded-full bg-zinc-900 text-xs font-bold text-white shadow-md transition-all hover:bg-red-600 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-zinc-500"
                 aria-label={`Remove photo ${i + 1}`}
               >
                 &times;
@@ -143,7 +151,7 @@ export function PhotoUpload({
           <p className="text-sm font-medium text-zinc-300">
             {files.length === 0 ? "Tap to add photos" : `Add ${maxFiles - files.length} more`}
           </p>
-          <p className="text-xs text-zinc-500">JPEG, PNG, or WebP &middot; 5 MB max</p>
+          <p className="text-xs text-zinc-500">JPEG, PNG, or WebP · 5 MB max per photo. Convert HEIC photos to JPEG before adding them.</p>
         </div>
       )}
     </div>

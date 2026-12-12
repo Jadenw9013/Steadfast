@@ -1,9 +1,9 @@
 "use client";
 
-import { useState, useEffect, useRef, useCallback } from "react";
-import { saveIntakeDraft, markIntakeReadyToSend, sendFormsForSignature } from "@/app/actions/intake";
+import { useState, useEffect } from "react";
+import { useCoachIntakeDraft } from "@/lib/hooks/use-coach-intake-draft";
 import Link from "next/link";
-import type { IntakeFormSection, IntakeAnswersShape } from "@/lib/intake-form-defaults";
+import type { IntakeFormSection } from "@/lib/intake-form-defaults";
 
 type Props = {
     requestId: string;
@@ -11,49 +11,20 @@ type Props = {
     prospectEmail: string | null;
     prefillGoals: string | null;
     existingAnswers: Record<string, unknown> | null;
+    initialRevision: string;
     submissionId: string | null;
     submissionStatus: string | null;
     sections: IntakeFormSection[];
 };
 
-export function IntakeSession({ requestId, prospectName, prospectEmail, prefillGoals, existingAnswers, submissionId, submissionStatus, sections }: Props) {
+export function IntakeSession({ requestId, prospectName, prospectEmail, prefillGoals, existingAnswers, initialRevision, submissionStatus, sections }: Props) {
     // Build steps from sections + review
     const steps = [...sections.map((s) => ({ key: s.id, label: s.title })), { key: "_review", label: "Review & Send" }];
     const [step, setStep] = useState(0);
 
-    // Initialize flat answers keyed by question ID
-    const [answers, setAnswers] = useState<Record<string, string>>(() => {
-        const flat: Record<string, string> = {};
-        // Pre-populate from existingAnswers if in new self-describing shape
-        const existing = existingAnswers as IntakeAnswersShape | null;
-        if (existing?.sections) {
-            for (const sec of existing.sections) {
-                for (const a of sec.answers) {
-                    flat[a.questionId] = a.value;
-                }
-            }
-        } else if (existingAnswers && typeof existingAnswers === "object") {
-            // Legacy flat answers — try to map by key (backwards compat)
-            Object.entries(existingAnswers).forEach(([k, v]) => {
-                if (typeof v === "string") flat[k] = v;
-            });
-        }
-        return flat;
-    });
-
-    const [coachNotes, setCoachNotes] = useState(() => {
-        const existing = existingAnswers as IntakeAnswersShape | null;
-        return existing?._coachNotes ?? "";
-    });
-
-    const [saveStatus, setSaveStatus] = useState<"idle" | "saving" | "saved" | "local">("idle");
-    const [error, setError] = useState<string | null>(null);
-    const [sentEmail, setSentEmail] = useState<string | null>(null);
+    const { answers, coachNotes, setAnswer: set, setNotes, saveState: saveStatus, error, sending, sentEmail, saveNow, sendForSignature } = useCoachIntakeDraft({ requestId, existingAnswers, prefillGoals, initialRevision, sections, prospectEmail });
     const [confirmed, setConfirmed] = useState(false);
     const [fontSize, setFontSize] = useState<"normal" | "large">("normal");
-    const [showRestoreBanner, setShowRestoreBanner] = useState(false);
-    const timerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
-    const localKey = `intake-draft-${requestId}`;
     const fontKey = `intake-font-size-${requestId}`;
 
     // Restore font preference — one-time hydration from localStorage; must run in
@@ -66,104 +37,9 @@ export function IntakeSession({ requestId, prospectName, prospectEmail, prefillG
         } catch { /* */ }
     }, [fontKey]);
 
-    // Check for local draft on mount — same one-time localStorage hydration.
-    useEffect(() => {
-        try {
-            const local = localStorage.getItem(localKey);
-            if (local) {
-                const parsed = JSON.parse(local);
-                // eslint-disable-next-line react-hooks/set-state-in-effect
-                if (parsed._savedAt) setShowRestoreBanner(true);
-            }
-        } catch { /* */ }
-    }, [localKey]);
-
-    const restoreLocal = () => {
-        try {
-            const local = localStorage.getItem(localKey);
-            if (local) {
-                const parsed = JSON.parse(local);
-                if (parsed.answers) setAnswers(parsed.answers);
-                if (parsed.coachNotes) setCoachNotes(parsed.coachNotes);
-            }
-        } catch { /* */ }
-        setShowRestoreBanner(false);
-    };
-
-    const dismissBanner = () => setShowRestoreBanner(false);
-
-    /** Build the self-describing answers shape for storage */
-    const buildAnswersShape = useCallback((): IntakeAnswersShape => ({
-        sections: sections.map((sec) => ({
-            sectionId: sec.id,
-            sectionTitle: sec.title,
-            answers: sec.questions.map((q) => ({
-                questionId: q.id,
-                questionLabel: q.label,
-                value: answers[q.id] ?? "",
-            })),
-        })),
-        _coachNotes: coachNotes,
-        _savedAt: Date.now(),
-    }), [sections, answers, coachNotes]);
-
-    // Auto-save debounced
-    const doSave = useCallback(async () => {
-        setSaveStatus("saving");
-        try {
-            const shape = buildAnswersShape();
-            await saveIntakeDraft({ requestId, answers: shape as unknown as Record<string, unknown> });
-            setSaveStatus("saved");
-            try { localStorage.removeItem(localKey); } catch { /* */ }
-        } catch {
-            try {
-                localStorage.setItem(localKey, JSON.stringify({ answers, coachNotes, _savedAt: Date.now() }));
-            } catch { /* */ }
-            setSaveStatus("local");
-        }
-    }, [requestId, localKey, buildAnswersShape, answers, coachNotes]);
-
-    const scheduleAutoSave = useCallback(() => {
-        if (timerRef.current) clearTimeout(timerRef.current);
-        timerRef.current = setTimeout(() => doSave(), 800);
-    }, [doSave]);
-
-    const set = (questionId: string, value: string) => {
-        setAnswers((prev) => {
-            const next = { ...prev, [questionId]: value };
-            return next;
-        });
-        scheduleAutoSave();
-    };
-
-    const setNotes = (value: string) => {
-        setCoachNotes(value);
-        scheduleAutoSave();
-    };
-
     const goNext = () => setStep((s) => Math.min(s + 1, steps.length - 1));
     const goBack = () => setStep((s) => Math.max(s - 1, 0));
-
-    const handleSendForSignature = async () => {
-        setError(null);
-        // Save the latest draft first
-        const shape = buildAnswersShape();
-        await saveIntakeDraft({ requestId, answers: shape as unknown as Record<string, unknown> });
-
-        const readyResult = await markIntakeReadyToSend({ requestId, coachNotes });
-        if (!readyResult.success) {
-            if ("missingFields" in readyResult && readyResult.missingFields) {
-                setError(`Missing required fields: ${(readyResult.missingFields as string[]).join(", ")}`);
-            }
-            return;
-        }
-        const sendResult = await sendFormsForSignature({ requestId });
-        if (!sendResult.success) {
-            setError(sendResult.message ?? "Failed to send forms.");
-            return;
-        }
-        setSentEmail(sendResult.email ?? prospectEmail ?? "the client");
-    };
+    const handleSendForSignature = () => { if (confirmed) void sendForSignature(); };
 
     const toggleFontSize = () => {
         const next = fontSize === "normal" ? "large" : "normal";
@@ -209,28 +85,20 @@ export function IntakeSession({ requestId, prospectName, prospectEmail, prefillG
                     <button onClick={toggleFontSize} className="rounded-lg border border-zinc-700 px-3 py-2 text-xs font-semibold text-zinc-400 hover:text-zinc-200 hover:border-zinc-500 transition-all min-h-[48px]" aria-label={`Switch to ${fontSize === "normal" ? "larger" : "normal"} text`}>
                         {fontSize === "normal" ? "A+" : "A"}
                     </button>
-                    <span className={`text-xs font-medium ${saveStatus === "saving" ? "text-amber-400" : saveStatus === "saved" ? "text-emerald-400" : saveStatus === "local" ? "text-orange-400" : "text-zinc-600"}`}>
-                        {saveStatus === "saving" ? "Saving..." : saveStatus === "saved" ? "Saved" : saveStatus === "local" ? "Saved locally" : ""}
+                    <span role="status" className={`text-xs font-medium ${saveStatus === "saving" ? "text-amber-400" : saveStatus === "saved" ? "text-emerald-400" : saveStatus === "error" ? "text-red-300" : saveStatus === "dirty" ? "text-amber-300" : "text-zinc-600"}`}>
+                        {saveStatus === "saving" ? "Saving..." : saveStatus === "saved" ? "Saved" : saveStatus === "dirty" ? "Unsaved changes" : saveStatus === "error" ? "Not saved" : ""}
                     </span>
                 </div>
             </div>
 
-            {/* Restore banner */}
-            {showRestoreBanner && (
-                <div className="rounded-xl border border-amber-500/30 bg-amber-500/10 p-4 flex items-center justify-between">
-                    <p className="text-sm text-amber-300">An unsaved local draft was found. Restore it?</p>
-                    <div className="flex gap-2">
-                        <button onClick={restoreLocal} className="rounded-lg bg-amber-500 px-3 py-1.5 text-xs font-semibold text-zinc-900 hover:bg-amber-400">Restore</button>
-                        <button onClick={dismissBanner} className="px-3 py-1.5 text-xs text-zinc-500 hover:text-zinc-300">Dismiss</button>
-                    </div>
-                </div>
-            )}
+            {error && <div role="alert" className="rounded-xl border border-red-500/30 p-4 text-sm text-red-200"><p>{error}</p>{saveStatus === "error" && <button type="button" disabled={sending} className="mt-2 min-h-12 rounded-xl border px-4" onClick={() => { void saveNow(); }}>Retry save</button>}</div>}
 
             {/* Step indicator */}
-            <div className="flex items-center gap-2" role="navigation" aria-label="Intake form progress">
+            <div className="flex items-center gap-2 overflow-x-auto" role="navigation" aria-label="Intake form progress">
                 {steps.map((s, i) => (
                     <div key={s.key} className="flex items-center gap-2 flex-1">
                         <button
+                            disabled={sending}
                             onClick={() => setStep(i)}
                             aria-label={`Step ${i + 1} of ${steps.length}: ${s.label}`}
                             aria-current={i === step ? "step" : undefined}
@@ -258,7 +126,7 @@ export function IntakeSession({ requestId, prospectName, prospectEmail, prefillG
                                     {q.label}{q.required ? " *" : ""}
                                 </label>
                                 {q.type === "long_text" ? (
-                                    <textarea
+                                    <textarea disabled={sending}
                                         id={`q-${q.id}`}
                                         rows={3}
                                         value={answers[q.id] ?? ""}
@@ -269,7 +137,7 @@ export function IntakeSession({ requestId, prospectName, prospectEmail, prefillG
                                         style={{ fontSize: "max(1rem, 16px)" }}
                                     />
                                 ) : (
-                                    <input
+                                    <input disabled={sending}
                                         id={`q-${q.id}`}
                                         type="text"
                                         value={answers[q.id] ?? ""}
@@ -313,16 +181,15 @@ export function IntakeSession({ requestId, prospectName, prospectEmail, prefillG
                         {/* Coach notes */}
                         <div>
                             <label htmlFor="coachNotes" className={labelCls}>Coach Notes (private — not shown to client)</label>
-                            <textarea id="coachNotes" rows={3} value={coachNotes} onChange={(e) => setNotes(e.target.value)} className={inputCls} placeholder="Internal notes about this client..." />
+                            <textarea disabled={sending} id="coachNotes" rows={3} value={coachNotes} onChange={(e) => setNotes(e.target.value)} className={inputCls} placeholder="Internal notes about this client..." />
                         </div>
 
                         {/* Confirmation */}
                         <label className="flex items-start gap-3 cursor-pointer group">
-                            <input type="checkbox" checked={confirmed} onChange={(e) => setConfirmed(e.target.checked)} className="mt-0.5 h-5 w-5 rounded border-zinc-600 bg-zinc-800 text-blue-500 focus:ring-blue-500" />
+                            <input disabled={sending} type="checkbox" checked={confirmed} onChange={(e) => setConfirmed(e.target.checked)} className="mt-0.5 h-5 w-5 rounded border-zinc-600 bg-zinc-800 text-blue-500 focus:ring-blue-500" />
                             <span className="text-sm text-zinc-400 group-hover:text-zinc-300">I confirm this information is correct and ready to send for signature.</span>
                         </label>
 
-                        {error && <p className="rounded-xl border border-red-500/20 bg-red-500/10 px-4 py-2.5 text-sm text-red-400">{error}</p>}
 
                         {!prospectEmail && (
                             <p className="rounded-xl border border-amber-500/20 bg-amber-500/10 px-4 py-2.5 text-sm text-amber-300">
@@ -337,23 +204,23 @@ export function IntakeSession({ requestId, prospectName, prospectEmail, prefillG
             <div className="flex items-center justify-between">
                 <button
                     onClick={goBack}
-                    disabled={step === 0}
+                    disabled={step === 0 || sending}
                     className="rounded-xl border border-zinc-700 px-6 py-3 text-sm font-semibold text-zinc-400 transition-all hover:border-zinc-500 hover:text-zinc-200 disabled:opacity-30 disabled:cursor-not-allowed min-h-[48px]"
                 >
                     ← Back
                 </button>
 
                 {step < steps.length - 1 ? (
-                    <button onClick={goNext} className="rounded-xl bg-blue-600 px-6 py-3 text-sm font-semibold text-white transition-all hover:bg-blue-500 min-h-[48px]">
+                    <button disabled={sending} onClick={goNext} className="rounded-xl bg-blue-600 px-6 py-3 text-sm font-semibold text-white transition-all hover:bg-blue-500 min-h-[48px]">
                         Next →
                     </button>
                 ) : (
                     <button
-                        disabled={!confirmed || !prospectEmail}
+                        disabled={!confirmed || !prospectEmail || sending}
                         onClick={handleSendForSignature}
                         className="rounded-xl bg-blue-600 px-8 py-3 text-sm font-semibold text-white transition-all hover:bg-blue-500 disabled:opacity-50 disabled:cursor-not-allowed min-h-[48px]"
                     >
-                        Send for Signature
+                        {sending ? "Sending…" : "Send for Signature"}
                     </button>
                 )}
             </div>

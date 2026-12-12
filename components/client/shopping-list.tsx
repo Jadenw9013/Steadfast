@@ -10,9 +10,17 @@ const control =
 
 export function ShoppingList({ data }: { data: ShoppingListData }) {
   const [selected, setSelected] = useState(data.periods[0]?.id ?? "");
-  const [checked, setChecked] = useState<Set<string>>(new Set());
+  const [checksByDay, setChecksByDay] = useState<Record<string, Set<string>>>({});
   const [message, setMessage] = useState("");
   const period = data.periods.find((p) => p.id === selected) ?? data.periods[0];
+  const periodId = period?.id ?? "";
+  const checked = checksByDay[periodId] ?? new Set<string>();
+  function setChecked(update: Set<string> | ((previous: Set<string>) => Set<string>)) {
+    setChecksByDay((previous) => ({
+      ...previous,
+      [periodId]: typeof update === "function" ? update(previous[periodId] ?? new Set()) : update,
+    }));
+  }
   const items = period?.items ?? [];
   const checkedCount = items.filter((item) => checked.has(item.id)).length;
 
@@ -64,7 +72,7 @@ export function ShoppingList({ data }: { data: ShoppingListData }) {
             aria-label="Shopping list options"
           >
             <div className="flex flex-wrap items-end justify-between gap-4">
-              <div className="min-w-48 flex-1">
+              <div className="min-w-0 w-full sm:w-auto sm:min-w-48 flex-1">
                 <label htmlFor="shopping-period" className="mb-2 block text-sm font-medium">
                   Shop for
                 </label>
@@ -73,7 +81,6 @@ export function ShoppingList({ data }: { data: ShoppingListData }) {
                   value={period?.id}
                   onChange={(event) => {
                     setSelected(event.target.value);
-                    setChecked(new Set());
                     setMessage("");
                   }}
                   className="min-h-12 w-full rounded-xl border border-white/15 bg-zinc-950 px-3 text-base text-zinc-100 focus-visible:outline-2 focus-visible:outline-blue-400"
@@ -169,8 +176,8 @@ export function ShoppingList({ data }: { data: ShoppingListData }) {
             </p>
           )}
           <p className="text-xs leading-5 text-zinc-400 print:hidden">
-            Checks are kept only while this page is open. Changing the day, refreshing or leaving
-            clears them. Shopping checks do not record meal adherence.
+            Checks are kept for each day while this page is open. Refreshing or leaving clears them.
+            Copy your list to keep it with you. Shopping checks do not record meal adherence.
           </p>
         </>
       ) : (

@@ -1,3 +1,4 @@
+import { intakeAnswerRevision } from "@/lib/intake/answer-revision";
 import { getCurrentDbUser } from "@/lib/auth/roles";
 import { db } from "@/lib/db";
 import { notFound } from "next/navigation";
@@ -96,6 +97,7 @@ export default async function ReviewPage({ params }: { params: Promise<{ request
                 prospectEmail={lead.prospectEmailAddr ?? null}
                 prefillGoals={intakeAnswers?.goals ?? null}
                 existingAnswers={existingAnswers}
+                initialRevision={intakeAnswerRevision(existingAnswers)}
                 submissionId={formSubmission?.id ?? null}
                 submissionStatus={formSubmission?.status ?? null}
                 sections={sections}
