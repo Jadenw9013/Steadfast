@@ -24,6 +24,7 @@ type Props = {
 
 export function TodayAdherence({ date, planMeals, existingMeals, workoutCompleted }: Props) {
   const [pending, startTransition] = useTransition();
+  const [error, setError] = useState("");
 
   // Build initial meal state: merge plan meals with any existing completions
   const initialMeals: MealRow[] = planMeals.map((pm) => {
@@ -42,14 +43,19 @@ export function TodayAdherence({ date, planMeals, existingMeals, workoutComplete
   const completedCount = meals.filter((m) => m.completed).length;
 
   function handleMealToggle(mealName: string, displayOrder: number, current: boolean) {
+    if (pending) return;
+    setError("");
     const next = !current;
     // Optimistic update
     setMeals((prev) =>
       prev.map((m) => (m.mealNameSnapshot === mealName ? { ...m, completed: next } : m))
     );
     startTransition(async () => {
+      try {
       const result = await toggleMealCheckoff({ date, mealNameSnapshot: mealName, displayOrder, completed: next });
-      if (result?.error) {
+      if (result?.error) throw new Error("CHECKOFF_FAILED");
+      } catch {
+        setError("Your check could not be saved. Please try again.");
         // Revert on error
         setMeals((prev) =>
           prev.map((m) => (m.mealNameSnapshot === mealName ? { ...m, completed: current } : m))
@@ -59,11 +65,16 @@ export function TodayAdherence({ date, planMeals, existingMeals, workoutComplete
   }
 
   function handleWorkoutToggle() {
+    if (pending) return;
+    setError("");
     const next = !workout.completed;
     setWorkout({ completed: next });
     startTransition(async () => {
+      try {
       const result = await toggleWorkoutComplete({ date, completed: next });
-      if (result?.error) {
+      if (result?.error) throw new Error("CHECKOFF_FAILED");
+      } catch {
+        setError("Your check could not be saved. Please try again.");
         setWorkout({ completed: !next });
       }
     });
@@ -86,6 +97,7 @@ export function TodayAdherence({ date, planMeals, existingMeals, workoutComplete
         )}
       </div>
 
+      {error && <p role="alert" className="px-5 py-3 text-sm text-red-200">{error}</p>}
       <ul role="list" className="divide-y divide-white/[0.06]">
         {/* Meal rows */}
         {hasMeals ? (
@@ -129,7 +141,7 @@ function MealRow({
         disabled={pending}
         aria-pressed={meal.completed}
         aria-label={`${meal.mealNameSnapshot} — ${meal.completed ? "Mark incomplete" : "Mark done"}`}
-        className={`flex min-h-[44px] w-full items-center justify-between gap-4 px-5 py-3 text-left transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-zinc-500 disabled:opacity-60 ${
+        className={`flex min-h-[48px] w-full items-center justify-between gap-4 px-5 py-3 text-left transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-zinc-500 disabled:opacity-60 ${
           meal.completed
             ? "bg-emerald-500/[0.08]"
             : "hover:bg-white/[0.04]"
@@ -165,7 +177,7 @@ function WorkoutRow({
         disabled={pending}
         aria-pressed={workout.completed}
         aria-label={`Workout — ${workout.completed ? "Mark incomplete" : "Mark complete"}`}
-        className={`flex min-h-[44px] w-full items-center justify-between gap-4 px-5 py-3 text-left transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-zinc-500 disabled:opacity-60 ${
+        className={`flex min-h-[48px] w-full items-center justify-between gap-4 px-5 py-3 text-left transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-zinc-500 disabled:opacity-60 ${
           workout.completed
             ? "bg-emerald-500/[0.08]"
             : "hover:bg-white/[0.04]"

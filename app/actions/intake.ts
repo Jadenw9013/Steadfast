@@ -1,5 +1,7 @@
 "use server";
 
+import { intakeAnswerRevision } from "@/lib/intake/answer-revision";
+import { z } from "zod";
 import { db } from "@/lib/db";
 import { revalidatePath } from "next/cache";
 
@@ -93,32 +95,42 @@ export async function saveIntakeDraft(input: {
 export async function saveClientIntakeDraft(input: {
     requestId: string;
     answers: Record<string, unknown>;
+    expectedRevision: string;
 }) {
+    const parsed = z.object({
+        requestId: z.string().min(1),
+        answers: z.record(z.string(), z.unknown()),
+        expectedRevision: z.string().regex(/^[a-f0-9]{64}$/),
+    }).safeParse(input);
+    if (!parsed.success) throw new Error("Please check your answers.");
     const { getCurrentDbUser } = await import("@/lib/auth/roles");
     const user = await getCurrentDbUser();
-
-    // Verify the user owns this coaching request (as prospect)
-    const request = await db.coachingRequest.findUnique({
-        where: { id: input.requestId },
-        select: { id: true, prospectId: true, prospectEmail: true },
+    const { requestId, answers, expectedRevision } = parsed.data;
+    return db.$transaction(async (tx) => {
+        // Lock the parent for first creation and the submission for existing writes.
+        // A digest is concurrency control only; ownership is always checked here.
+        await tx.$queryRaw`SELECT "id" FROM "CoachingRequest" WHERE "id" = ${requestId} FOR UPDATE`;
+        const request = await tx.coachingRequest.findUnique({
+            where: { id: requestId },
+            select: { id: true, prospectId: true, prospectEmail: true },
+        });
+        if (!request) throw new Error("Request not found");
+        const isOwner = request.prospectId === user.id ||
+            Boolean(request.prospectEmail && user.email && request.prospectEmail.toLowerCase() === user.email.toLowerCase());
+        if (!isOwner) throw new Error("Unauthorized");
+        await tx.$queryRaw`SELECT "id" FROM "ClientFormSubmission" WHERE "coachingRequestId" = ${requestId} FOR UPDATE`;
+        const current = await tx.clientFormSubmission.findUnique({ where: { coachingRequestId: requestId }, select: { answers: true } });
+        if (expectedRevision !== intakeAnswerRevision(current?.answers)) {
+            return { success: false as const, code: "STALE_DRAFT" as const };
+        }
+        const submission = await tx.clientFormSubmission.upsert({
+            where: { coachingRequestId: requestId },
+            create: { coachingRequestId: requestId, answers: JSON.parse(JSON.stringify(answers)), status: "DRAFT" },
+            update: { answers: JSON.parse(JSON.stringify(answers)) },
+            select: { id: true, answers: true },
+        });
+        return { success: true as const, submissionId: submission.id, revision: intakeAnswerRevision(submission.answers) };
     });
-    if (!request) throw new Error("Request not found");
-    const isOwner = request.prospectId === user.id || request.prospectEmail?.toLowerCase() === user.email?.toLowerCase();
-    if (!isOwner) throw new Error("Unauthorized");
-
-    const submission = await db.clientFormSubmission.upsert({
-        where: { coachingRequestId: input.requestId },
-        create: {
-            coachingRequestId: input.requestId,
-            answers: input.answers as Record<string, string>,
-            status: "DRAFT",
-        },
-        update: {
-            answers: input.answers as Record<string, string>,
-        },
-    });
-
-    return { success: true, submissionId: submission.id };
 }
 
 export async function markIntakeReadyToSend(input: {

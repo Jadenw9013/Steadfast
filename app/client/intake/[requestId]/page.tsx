@@ -1,3 +1,4 @@
+import { intakeAnswerRevision } from "@/lib/intake/answer-revision";
 import { getCurrentDbUser } from "@/lib/auth/roles";
 import { db } from "@/lib/db";
 import { notFound } from "next/navigation";
@@ -51,6 +52,7 @@ export default async function ClientIntakePage({ params }: { params: Promise<{ r
                 requestId={requestId}
                 coachName={coachName}
                 existingAnswers={existingAnswers}
+                initialRevision={intakeAnswerRevision(existingAnswers)}
                 sections={sections}
             />
         </div>
