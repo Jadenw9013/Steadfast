@@ -1,6 +1,7 @@
 import { NextRequest, NextResponse } from "next/server";
 import { assertMessagingAllowed } from "@/lib/messages/permissions";
 import { z } from "zod";
+import { messageEmailDestination } from "@/lib/email/urls";
 import { getCurrentDbUser } from "@/lib/auth/roles";
 import { db } from "@/lib/db";
 import { normalizeToMonday } from "@/lib/utils/date";
@@ -22,10 +23,7 @@ export async function GET(req: NextRequest) {
     const clientId = searchParams.get("clientId");
 
     if (!clientId) {
-      return NextResponse.json(
-        { error: "clientId query param is required" },
-        { status: 400 }
-      );
+      return NextResponse.json({ error: "clientId query param is required" }, { status: 400 });
     }
 
     // Authorization check
@@ -113,10 +111,7 @@ export async function GET(req: NextRequest) {
       allow: ROUTE_FAILED.allow,
     });
     console.error("[GET /api/messages]", err);
-    return NextResponse.json(
-      { error: "Internal server error" },
-      { status: 500 }
-    );
+    return NextResponse.json({ error: "Internal server error" }, { status: 500 });
   }
 }
 
@@ -174,10 +169,7 @@ export async function POST(req: NextRequest) {
         select: { id: true },
       });
       if (!assignment) {
-        return NextResponse.json(
-          { error: "Not assigned to this client" },
-          { status: 403 }
-        );
+        return NextResponse.json({ error: "Not assigned to this client" }, { status: 403 });
       }
       counterpartId = clientId;
       coachIdForMessage = user.id;
@@ -190,7 +182,8 @@ export async function POST(req: NextRequest) {
     try {
       await assertMessagingAllowed(user.id, counterpartId);
     } catch (error) {
-      if (!(error instanceof Error) || error.message !== "You can't message this user.") throw error;
+      if (!(error instanceof Error) || error.message !== "You can't message this user.")
+        throw error;
       return NextResponse.json({ error: error.message }, { status: 403 });
     }
 
@@ -200,54 +193,74 @@ export async function POST(req: NextRequest) {
     });
 
     // Notifications (fire-and-forget, mirrors sendMessage() action)
-    Promise.resolve().then(async () => {
-      try {
-        const senderName = user.firstName || (actingAsClient ? "Your client" : "Your coach");
-        if (!actingAsClient && user.isCoach) {
-          const { notifyCoachMessage } = await import("@/lib/sms/notify");
-          notifyCoachMessage(clientId).catch(console.error);
-          const client = await db.user.findUnique({
-            where: { id: clientId },
-            select: { email: true, firstName: true, emailCoachMessages: true, pushCoachMessages: true },
-          });
-          if (client?.email && client.emailCoachMessages) {
-            const { sendEmail } = await import("@/lib/email/sendEmail");
-            const { newMessageEmail } = await import("@/lib/email/templates");
-            const email = newMessageEmail(client.firstName || "there", senderName, "/client/messages");
-            sendEmail({ to: client.email, ...email }).catch(console.error);
-          }
-          if (client?.pushCoachMessages) {
-            const { pushNewMessage } = await import("@/lib/notifications/push");
-            pushNewMessage(clientId, senderName).catch(console.error);
-          }
-        } else {
-          const assignment = await db.coachClient.findFirst({
-            where: { clientId: user.id },
-            select: { coachId: true },
-          });
-          if (assignment?.coachId) {
-            const { notifyClientMessage } = await import("@/lib/sms/notify");
-            notifyClientMessage(assignment.coachId, senderName).catch(console.error);
-            const coach = await db.user.findUnique({
-              where: { id: assignment.coachId },
-              select: { email: true, firstName: true, emailClientMessages: true, pushClientMessages: true },
+    Promise.resolve()
+      .then(async () => {
+        try {
+          const senderName = user.firstName || (actingAsClient ? "Your client" : "Your coach");
+          if (!actingAsClient && user.isCoach) {
+            const { notifyCoachMessage } = await import("@/lib/sms/notify");
+            notifyCoachMessage(clientId).catch(console.error);
+            const client = await db.user.findUnique({
+              where: { id: clientId },
+              select: {
+                email: true,
+                firstName: true,
+                emailCoachMessages: true,
+                pushCoachMessages: true,
+              },
             });
-            if (coach?.email && coach.emailClientMessages) {
+            if (client?.email && client.emailCoachMessages) {
               const { sendEmail } = await import("@/lib/email/sendEmail");
               const { newMessageEmail } = await import("@/lib/email/templates");
-              const email = newMessageEmail(coach.firstName || "Coach", senderName, "/coach");
-              sendEmail({ to: coach.email, ...email }).catch(console.error);
+              const email = newMessageEmail(
+                client.firstName || "there",
+                senderName,
+                messageEmailDestination("CLIENT", clientId)
+              );
+              sendEmail({ to: client.email, ...email }).catch(console.error);
             }
-            if (coach?.pushClientMessages) {
+            if (client?.pushCoachMessages) {
               const { pushNewMessage } = await import("@/lib/notifications/push");
-              pushNewMessage(assignment.coachId, senderName).catch(console.error);
+              pushNewMessage(clientId, senderName).catch(console.error);
+            }
+          } else {
+            const assignment = await db.coachClient.findFirst({
+              where: { clientId: user.id },
+              select: { coachId: true },
+            });
+            if (assignment?.coachId) {
+              const { notifyClientMessage } = await import("@/lib/sms/notify");
+              notifyClientMessage(assignment.coachId, senderName).catch(console.error);
+              const coach = await db.user.findUnique({
+                where: { id: assignment.coachId },
+                select: {
+                  email: true,
+                  firstName: true,
+                  emailClientMessages: true,
+                  pushClientMessages: true,
+                },
+              });
+              if (coach?.email && coach.emailClientMessages) {
+                const { sendEmail } = await import("@/lib/email/sendEmail");
+                const { newMessageEmail } = await import("@/lib/email/templates");
+                const email = newMessageEmail(
+                  coach.firstName || "Coach",
+                  senderName,
+                  messageEmailDestination("COACH", user.id)
+                );
+                sendEmail({ to: coach.email, ...email }).catch(console.error);
+              }
+              if (coach?.pushClientMessages) {
+                const { pushNewMessage } = await import("@/lib/notifications/push");
+                pushNewMessage(assignment.coachId, senderName).catch(console.error);
+              }
             }
           }
+        } catch (err) {
+          console.error("Failed to send message notification", err);
         }
-      } catch (err) {
-        console.error("Failed to send message notification", err);
-      }
-    }).catch(console.error);
+      })
+      .catch(console.error);
 
     return NextResponse.json(
       {
@@ -270,9 +283,6 @@ export async function POST(req: NextRequest) {
       allow: ROUTE_FAILED.allow,
     });
     console.error("[POST /api/messages]", err);
-    return NextResponse.json(
-      { error: "Internal server error" },
-      { status: 500 }
-    );
+    return NextResponse.json({ error: "Internal server error" }, { status: 500 });
   }
 }
