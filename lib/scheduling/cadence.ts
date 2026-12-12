@@ -136,6 +136,32 @@ export function getCadencePreview(config: CadenceConfig): string {
 // ── Next due calculation ─────────────────────────────────────────────────────
 
 /**
+ * Calendar cycles open at midnight on the scheduled local day. The configured
+ * clock time is the deadline, not the start of the submission window.
+ * Reparse each wall-clock date in its zone so DST never turns a week into a
+ * fixed 168-hour interval or carries yesterday's offset into today's deadline.
+ */
+function getCalendarCycle(
+    config: WeeklyCadence | DailyCadence,
+    now: dayjs.Dayjs,
+    tz: string
+) {
+    const daysSinceStart = config.type === "weekly"
+        ? (now.day() - config.dayOfWeek + 7) % 7
+        : 0;
+    const startDate = now.subtract(daysSinceStart, "day").format("YYYY-MM-DD");
+    const nextDate = dayjs.utc(startDate)
+        .add(config.type === "weekly" ? 7 : 1, "day")
+        .format("YYYY-MM-DD");
+
+    return {
+        start: dayjs.tz(`${startDate}T00:00:00`, tz),
+        deadline: dayjs.tz(`${startDate}T${config.timeOfDay}:00`, tz),
+        followingDeadline: dayjs.tz(`${nextDate}T${config.timeOfDay}:00`, tz),
+    };
+}
+
+/**
  * Calculate the next check-in due date for a given cadence config.
  *
  * @param config    - The active cadence configuration
@@ -151,39 +177,12 @@ export function getNextDue(
     const now = dayjs().tz(tz);
 
     switch (config.type) {
-        case "weekly": {
-            const [hStr, mStr] = config.timeOfDay.split(":");
-            const h = parseInt(hStr, 10);
-            const m = parseInt(mStr, 10);
-
-            // Start from today in client TZ
-            let candidate = now.startOf("day").hour(h).minute(m).second(0);
-
-            // Find the next occurrence of the target day
-            const currentDay = now.day();
-            const targetDay = config.dayOfWeek;
-            let daysUntil = targetDay - currentDay;
-            if (daysUntil < 0) daysUntil += 7;
-            candidate = candidate.add(daysUntil, "day");
-
-            // If that time has already passed today, move to next week
-            if (candidate.isBefore(now)) {
-                candidate = candidate.add(7, "day");
-            }
-
-            return candidate.toDate();
-        }
-
+        case "weekly":
         case "daily": {
-            const [hStr, mStr] = config.timeOfDay.split(":");
-            const h = parseInt(hStr, 10);
-            const m = parseInt(mStr, 10);
-
-            let candidate = now.startOf("day").hour(h).minute(m).second(0);
-            if (candidate.isBefore(now)) {
-                candidate = candidate.add(1, "day");
-            }
-            return candidate.toDate();
+            const cycle = getCalendarCycle(config, now, tz);
+            return (cycle.deadline.isBefore(now)
+                ? cycle.followingDeadline
+                : cycle.deadline).toDate();
         }
 
         case "every_n_days": {
@@ -296,6 +295,25 @@ export function getClientCadenceStatus(
     const nextDue = getNextDue(config, lastCheckIn.submittedAt, tz);
     const nextDueLocal = dayjs(nextDue).tz(tz);
     const submittedLocal = dayjs(lastCheckIn.submittedAt).tz(tz);
+
+    if (config.type === "weekly" || config.type === "daily") {
+        const cycle = getCalendarCycle(config, now, tz);
+        // Inclusive midnight/deadline boundaries: early and on-time check-ins
+        // remain complete after the deadline, until the next scheduled day.
+        if (!submittedLocal.isBefore(cycle.start) && !submittedLocal.isAfter(now)) {
+            return lastCheckIn.status === "REVIEWED"
+                ? { status: "reviewed", nextDue, label: "Your coach reviewed your check-in" }
+                : { status: "submitted", nextDue, label: "Waiting for coach review" };
+        }
+        if (now.isAfter(cycle.deadline)) {
+            return { status: "overdue", nextDue, label: "Your check-in is overdue" };
+        }
+        if (cycle.deadline.diff(now, "millisecond") <= getDueGraceMs(config)) {
+            return { status: "due", nextDue, label: "Your check-in is due now" };
+        }
+        return { status: "upcoming", nextDue, label: formatNextDueLabel(nextDue, tz) };
+    }
+
     const intervalMs = getIntervalMs(config);
 
     // previousDue = the deadline that should have been met by now.
