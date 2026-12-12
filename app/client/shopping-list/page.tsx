@@ -3,7 +3,7 @@ import { getClientShoppingList } from "@/lib/queries/shopping-list";
 import { ShoppingList } from "@/components/client/shopping-list";
 import { redirect } from "next/navigation";
 
-export const metadata = { title: "Shopping list | Steadfast" };
+export const metadata = { title: "Shopping list" };
 
 export default async function ClientShoppingListPage() {
   const user = await getCurrentDbUser();

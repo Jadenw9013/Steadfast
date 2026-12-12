@@ -579,3 +579,25 @@ Ring colors by cadence status: `ring-blue-500/40` (new/submitted) · `ring-emera
 - Danger zone: `border-red-900/50 bg-zinc-900/50`
 - Check-in history rows: `border-zinc-800 bg-zinc-900 hover:border-zinc-700 hover:bg-zinc-800/50`
 - Secondary action buttons: `border-zinc-700 text-zinc-300 hover:bg-zinc-800`
+
+## Mobile shell contract (December 11, 2026)
+
+Authenticated screens use the solid dark-blue `--sf-bg` / `--sf-surface` palette in
+`app/palette.css`. Retain Sora, Chakra Petch and the existing readable mobile type scale.
+Do not reduce text or hide horizontal overflow to make desktop navigation fit.
+
+- Compact navigation remains below 1280 CSS pixels. Desktop navigation has one Check-In destination.
+- Shared geometry: header 64px plus top safe area; compact navigation 72px plus bottom safe area.
+  `--sf-bottom-clearance` is consumed by main padding and fixed action bars. Landscape side insets
+  apply to both navigation and content. Navigation's opaque surface covers the home indicator.
+- `MobileActionBar` measures its wrapped content and reserves equal page space; its bottom edge
+  rests above navigation. Use this slot instead of unrelated bottom:0 action containers.
+- `AppButton` has a 48px target, 56px primary target, visible pending label, and disabled repeat action.
+  `IconButton` requires an accessible name and reserves a 48px square.
+- `AccessibleDialog` uses native `showModal()` for top-layer placement, inert background and focus
+  containment. It focuses its heading or explicit initial focus ref, restores focus/scroll lock,
+  supports Escape/backdrop/visible Close, and blocks closing while `closeDisabled` is true.
+- App pages use compact Privacy/Terms/SMS links, not the marketing footer.
+- Reduced Motion disables smooth scrolling, transitions, decorative animations and view transitions.
+
+Physical iPhone Safari keyboard, VoiceOver and installed-PWA checks remain release evidence requirements.
