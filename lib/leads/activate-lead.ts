@@ -510,8 +510,7 @@ export async function activateLead(input: ActivateLeadInput): Promise<ActivateLe
   let emailSent = true;
   try {
     const { clientActivatedInviteEmail } = await import("@/lib/email/templates");
-    const appUrl = process.env.APP_URL || process.env.NEXT_PUBLIC_APP_URL || "";
-    const inviteUrl = `${appUrl}/invite/${tx.invite.inviteToken}`;
+    const inviteUrl = `/invite/${tx.invite.inviteToken}`;
     const emailContent = clientActivatedInviteEmail(tx.prospectName, tx.coachName, inviteUrl);
     await sendEmail({ to: tx.invite.email, ...emailContent });
   } catch (err) {

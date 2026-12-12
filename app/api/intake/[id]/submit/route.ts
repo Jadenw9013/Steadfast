@@ -1,3 +1,4 @@
+import { emailLink } from "@/lib/email/urls";
 import { NextRequest, NextResponse } from "next/server";
 import { getCurrentDbUser } from "@/lib/auth/roles";
 import { db } from "@/lib/db";
@@ -29,10 +30,7 @@ import { notifyCurrentCoachOfIntakeCompletion } from "@/lib/intake/notify-comple
 // The completeness rule itself lives in `lib/intake/completion.ts` and is shared
 // with the web `submitClientIntake` action.
 
-export async function POST(
-  req: NextRequest,
-  { params }: { params: Promise<{ id: string }> }
-) {
+export async function POST(req: NextRequest, { params }: { params: Promise<{ id: string }> }) {
   // ── Auth ────────────────────────────────────────────────────────────────
   let user: Awaited<ReturnType<typeof getCurrentDbUser>>;
   try {
@@ -50,7 +48,7 @@ export async function POST(
     const body = await req.json().catch(() => null);
     const incoming =
       body && typeof body === "object"
-        ? normalizeAnswerInput((body as Record<string, unknown>).answers) ?? []
+        ? (normalizeAnswerInput((body as Record<string, unknown>).answers) ?? [])
         : [];
 
     // ── 1. Try IntakePacket first ────────────────────────────────────────
@@ -184,8 +182,7 @@ export async function POST(
         sendEmail({
           to: coachEmail,
           subject: `${clientName} completed their intake`,
-          html: `<p><strong>${clientName}</strong> has submitted their intake questionnaire. <a href="${process.env.NEXT_PUBLIC_APP_URL}/coach/clients/${user.id}">Review it here</a>.</p>`,
-          text: `${clientName} has submitted their intake questionnaire.`,
+          text: `${clientName} has submitted their intake questionnaire.\n\nReview it here:\n${emailLink(`/coach/leads/${packet.coachingRequest.id}/review`)}`,
         }).catch(console.error);
       } catch {
         // Notification failure must not break the response

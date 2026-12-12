@@ -260,8 +260,7 @@ export async function linkOrInviteProspect(
     const { clientActivatedInviteEmail } = await import("@/lib/email/templates");
     const coachName =
       [coach.coachFirstName, coach.coachLastName].filter(Boolean).join(" ") || "Your coach";
-    const appUrl = process.env.APP_URL || process.env.NEXT_PUBLIC_APP_URL || "";
-    const inviteUrl = `${appUrl}/invite/${outcome.invite.inviteToken}`;
+    const inviteUrl = `/invite/${outcome.invite.inviteToken}`;
     const emailContent = clientActivatedInviteEmail(prospect.prospectName, coachName, inviteUrl);
     await sendEmail({ to: outcome.email, ...emailContent });
   } catch {

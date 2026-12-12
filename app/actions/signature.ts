@@ -49,9 +49,8 @@ export async function submitSignature(input: {
     try {
         const coachEmail = request.coachProfile.user.email;
         const coachName = request.coachProfile.user.firstName || "Coach";
-        const appUrl = process.env.APP_URL || process.env.NEXT_PUBLIC_APP_URL || "";
         const { formsSignedNotificationEmail } = await import("@/lib/email/templates");
-        const leadUrl = `${appUrl}/coach/leads/${request.id}`;
+        const leadUrl = `/coach/leads/${request.id}`;
         const emailContent = formsSignedNotificationEmail(coachName, request.prospectName, leadUrl);
         await sendEmail({ to: coachEmail, ...emailContent });
     } catch { /* email failure must not block */ }
