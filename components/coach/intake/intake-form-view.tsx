@@ -1,9 +1,9 @@
 "use client";
 
-import { useState, useCallback, useRef, useMemo } from "react";
-import { saveIntakeDraft, markIntakeReadyToSend, sendFormsForSignature } from "@/app/actions/intake";
+import { useState, useMemo } from "react";
+import { useCoachIntakeDraft } from "@/lib/hooks/use-coach-intake-draft";
 import Link from "next/link";
-import type { IntakeFormSection, IntakeAnswersShape } from "@/lib/intake-form-defaults";
+import type { IntakeFormSection } from "@/lib/intake-form-defaults";
 
 type Props = {
     requestId: string;
@@ -11,12 +11,11 @@ type Props = {
     prospectEmail: string | null;
     prefillGoals: string | null;
     existingAnswers: Record<string, unknown> | null;
+    initialRevision: string;
     submissionId: string | null;
     submissionStatus: string | null;
     sections: IntakeFormSection[];
 };
-
-type SaveState = "idle" | "saving" | "saved" | "error" | "local";
 
 const SECTION_ICONS = [
     /* 1 – Personal */
@@ -31,80 +30,11 @@ const SECTION_ICONS = [
 
 export function IntakeFormView({
     requestId, prospectName, prospectEmail, prefillGoals,
-    existingAnswers, submissionId, submissionStatus, sections,
+    existingAnswers, initialRevision, submissionStatus, sections,
 }: Props) {
-    const [answers, setAnswers] = useState<Record<string, string>>(() => {
-        const flat: Record<string, string> = {};
-        const existing = existingAnswers as IntakeAnswersShape | null;
-        if (existing?.sections) {
-            for (const sec of existing.sections) {
-                for (const a of sec.answers) flat[a.questionId] = a.value;
-            }
-        } else if (existingAnswers && typeof existingAnswers === "object") {
-            Object.entries(existingAnswers).forEach(([k, v]) => { if (typeof v === "string") flat[k] = v; });
-        }
-        if (prefillGoals && !flat.q_goal) flat.q_goal = prefillGoals;
-        return flat;
-    });
-
-    const [coachNotes, setCoachNotes] = useState(() => {
-        const existing = existingAnswers as IntakeAnswersShape | null;
-        return existing?._coachNotes ?? "";
-    });
-
-    const [saveState, setSaveState] = useState<SaveState>("idle");
-    const [error, setError] = useState<string | null>(null);
-    const [sentEmail, setSentEmail] = useState<string | null>(null);
+    const { answers, coachNotes, setAnswer: set, setNotes, saveState, error, sending, sentEmail, saveNow, sendForSignature } = useCoachIntakeDraft({ requestId, existingAnswers, prefillGoals, initialRevision, sections, prospectEmail });
     const [confirmed, setConfirmed] = useState(false);
-    const [sending, setSending] = useState(false);
-    const timerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
-    const localKey = `intake-draft-${requestId}`;
-
-    const buildAnswersShape = useCallback((): IntakeAnswersShape => ({
-        sections: sections.map((sec) => ({
-            sectionId: sec.id, sectionTitle: sec.title,
-            answers: sec.questions.map((q) => ({ questionId: q.id, questionLabel: q.label, value: answers[q.id] ?? "" })),
-        })),
-        _coachNotes: coachNotes, _savedAt: Date.now(),
-    }), [sections, answers, coachNotes]);
-
-    const doSave = useCallback(async () => {
-        setSaveState("saving");
-        try {
-            const shape = buildAnswersShape();
-            await saveIntakeDraft({ requestId, answers: shape as unknown as Record<string, unknown> });
-            setSaveState("saved");
-            try { localStorage.removeItem(localKey); } catch { /* */ }
-            setTimeout(() => setSaveState("idle"), 2500);
-        } catch {
-            try { localStorage.setItem(localKey, JSON.stringify({ answers, coachNotes, _savedAt: Date.now() })); } catch { /* */ }
-            setSaveState("local");
-        }
-    }, [requestId, localKey, buildAnswersShape, answers, coachNotes]);
-
-    const scheduleAutoSave = useCallback(() => {
-        if (timerRef.current) clearTimeout(timerRef.current);
-        timerRef.current = setTimeout(() => doSave(), 800);
-    }, [doSave]);
-
-    const set = (qId: string, value: string) => { setAnswers(p => ({ ...p, [qId]: value })); scheduleAutoSave(); };
-    const setNotes = (value: string) => { setCoachNotes(value); scheduleAutoSave(); };
-
-    const handleSendForSignature = async () => {
-        setError(null); setSending(true);
-        try {
-            const shape = buildAnswersShape();
-            await saveIntakeDraft({ requestId, answers: shape as unknown as Record<string, unknown> });
-            const readyResult = await markIntakeReadyToSend({ requestId, coachNotes });
-            if (!readyResult.success) {
-                if ("missingFields" in readyResult && readyResult.missingFields) setError(`Missing required fields: ${(readyResult.missingFields as string[]).join(", ")}`);
-                setSending(false); return;
-            }
-            const sendResult = await sendFormsForSignature({ requestId });
-            if (!sendResult.success) { setError(sendResult.message ?? "Failed to send."); setSending(false); return; }
-            setSentEmail(sendResult.email ?? prospectEmail ?? "the client");
-        } catch (e) { setError(e instanceof Error ? e.message : "Failed to send."); setSending(false); }
-    };
+    const handleSendForSignature = () => { if (confirmed) void sendForSignature(); };
 
     const filledCount = useMemo(() => sections.flatMap(s => s.questions).filter(q => answers[q.id]?.trim()).length, [sections, answers]);
     const totalCount = useMemo(() => sections.flatMap(s => s.questions).length, [sections]);
@@ -140,13 +70,13 @@ export function IntakeFormView({
                     </Link>
                     <div className="flex items-center gap-3">
                         <span className="text-xs tabular-nums text-zinc-500">{filledCount}/{totalCount}</span>
-                        <span className={`text-xs font-medium transition-colors ${
+                        <span role="status" className={`text-xs font-medium transition-colors ${
                             saveState === "saving" ? "text-amber-400" :
                             saveState === "saved" ? "text-emerald-400" :
-                            saveState === "local" ? "text-orange-400" :
+                            saveState === "dirty" ? "text-amber-300" :
                             saveState === "error" ? "text-red-400" : "text-transparent"
                         }`}>
-                            {saveState === "saving" ? "Saving…" : saveState === "saved" ? "✓ Saved" : saveState === "local" ? "Saved locally" : saveState === "error" ? "Failed" : "·"}
+                            {saveState === "saving" ? "Saving…" : saveState === "saved" ? "✓ Saved" : saveState === "dirty" ? "Unsaved changes" : saveState === "error" ? "Not saved" : "·"}
                         </span>
                     </div>
                 </div>
@@ -162,6 +92,7 @@ export function IntakeFormView({
                 <p className="text-sm text-zinc-500 mt-0.5">{prospectName} · Auto-saves as you type</p>
             </div>
 
+            {error && <div role="alert" className="rounded-xl border border-red-500/30 p-4 text-sm text-red-200"><p>{error}</p>{saveState === "error" && <button type="button" disabled={sending} className="mt-2 min-h-12 rounded-xl border px-4" onClick={() => { void saveNow(); }}>Retry save</button>}</div>}
             {/* ── Sections ── */}
             {sections.map((section, sIdx) => (
                 <section key={section.id} className="rounded-2xl border border-white/[0.06] bg-gradient-to-b from-white/[0.025] to-transparent overflow-hidden">
@@ -190,11 +121,11 @@ export function IntakeFormView({
                                         {q.required && <span className="text-red-400/80 text-xs">*</span>}
                                     </label>
                                     {q.type === "long_text" ? (
-                                        <textarea id={`q-${q.id}`} rows={3} value={answers[q.id] ?? ""} onChange={e => set(q.id, e.target.value)} placeholder={q.placeholder}
+                                        <textarea disabled={sending} id={`q-${q.id}`} rows={3} value={answers[q.id] ?? ""} onChange={e => set(q.id, e.target.value)} placeholder={q.placeholder}
                                             className="w-full rounded-xl border border-white/[0.08] bg-white/[0.02] px-4 py-3 text-[15px] text-zinc-100 placeholder-zinc-600 transition-all focus:border-blue-500/40 focus:bg-blue-500/[0.02] focus:outline-none focus:ring-2 focus:ring-blue-500/15 resize-y"
                                             style={{ fontSize: "max(15px, 16px)", minHeight: "76px" }} />
                                     ) : (
-                                        <input id={`q-${q.id}`} type="text" value={answers[q.id] ?? ""} onChange={e => set(q.id, e.target.value)} placeholder={q.placeholder}
+                                        <input disabled={sending} id={`q-${q.id}`} type="text" value={answers[q.id] ?? ""} onChange={e => set(q.id, e.target.value)} placeholder={q.placeholder}
                                             className="w-full rounded-xl border border-white/[0.08] bg-white/[0.02] px-4 py-3 text-[15px] text-zinc-100 placeholder-zinc-600 transition-all focus:border-blue-500/40 focus:bg-blue-500/[0.02] focus:outline-none focus:ring-2 focus:ring-blue-500/15"
                                             style={{ fontSize: "max(15px, 16px)", minHeight: "48px" }} />
                                     )}
@@ -220,7 +151,7 @@ export function IntakeFormView({
                     </div>
                 </div>
                 <div className="px-5 py-4">
-                    <textarea value={coachNotes} onChange={e => setNotes(e.target.value)} placeholder="Add notes from your consultation…"
+                    <textarea disabled={sending} aria-label="Private coach notes" value={coachNotes} onChange={e => setNotes(e.target.value)} placeholder="Add notes from your consultation…"
                         className="w-full rounded-xl border border-white/[0.08] bg-white/[0.02] px-4 py-3 text-[15px] text-zinc-100 placeholder-zinc-600 transition-all focus:border-amber-500/40 focus:bg-amber-500/[0.02] focus:outline-none focus:ring-2 focus:ring-amber-500/15 resize-y"
                         rows={3} style={{ fontSize: "max(15px, 16px)", minHeight: "76px" }} />
                 </div>
@@ -246,14 +177,8 @@ export function IntakeFormView({
                             <p className="text-sm text-amber-300/90">Add the prospect&apos;s email on the lead page first.</p>
                         </div>
                     )}
-                    {error && (
-                        <div className="flex items-start gap-3 rounded-xl border border-red-500/15 bg-red-500/[0.04] px-4 py-3">
-                            <svg xmlns="http://www.w3.org/2000/svg" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" className="text-red-400 shrink-0 mt-0.5"><circle cx="12" cy="12" r="10"/><path d="m15 9-6 6"/><path d="m9 9 6 6"/></svg>
-                            <p className="text-sm text-red-300/90">{error}</p>
-                        </div>
-                    )}
                     <label className="flex items-start gap-3 cursor-pointer group rounded-xl border border-white/[0.04] bg-white/[0.015] px-4 py-3.5 hover:bg-white/[0.03] transition-colors">
-                        <input type="checkbox" checked={confirmed} onChange={e => setConfirmed(e.target.checked)}
+                        <input disabled={sending} type="checkbox" checked={confirmed} onChange={e => setConfirmed(e.target.checked)}
                             className="mt-0.5 h-[18px] w-[18px] rounded border-zinc-600 bg-zinc-800 text-blue-500 focus:ring-blue-500 shrink-0" />
                         <span className="text-sm text-zinc-400 group-hover:text-zinc-300 leading-relaxed">
                             I confirm this information is complete and ready to send to {prospectName.split(" ")[0]} for review and signature.

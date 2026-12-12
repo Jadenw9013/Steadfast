@@ -30,15 +30,37 @@ export function AccessibleDialog({
 }) {
   const dialogRef = useRef<HTMLDialogElement>(null);
   const headingRef = useRef<HTMLHeadingElement>(null);
+  const triggerRef = useRef<{ element: HTMLElement; at: number } | null>(null);
   const titleId = useId();
   const descriptionId = useId();
+
+  useEffect(() => {
+    if (open) return;
+    // Safari does not focus a button on pointer activation. Remember the
+    // activating control so closing the sheet can still restore focus to it.
+    const rememberTrigger = (event: MouseEvent) => {
+      const target =
+        event.target instanceof Element
+          ? event.target.closest<HTMLElement>('button, a[href], [role="button"]')
+          : null;
+      triggerRef.current = target ? { element: target, at: performance.now() } : null;
+    };
+    document.addEventListener("click", rememberTrigger, true);
+    return () => document.removeEventListener("click", rememberTrigger, true);
+  }, [open]);
 
   useEffect(() => {
     if (!open) return;
     const dialog = dialogRef.current;
     if (!dialog) return;
+    const activated = triggerRef.current;
+    triggerRef.current = null;
     const previousFocus =
-      document.activeElement instanceof HTMLElement ? document.activeElement : null;
+      activated && performance.now() - activated.at < 1000
+        ? activated.element
+        : document.activeElement instanceof HTMLElement
+          ? document.activeElement
+          : null;
     if (scrollLocks++ === 0) {
       previousOverflow = document.body.style.overflow;
       document.body.style.overflow = "hidden";
@@ -64,6 +86,31 @@ export function AccessibleDialog({
       onCancel={(event) => {
         event.preventDefault();
         requestClose();
+      }}
+      onKeyDown={(event) => {
+        if (event.key !== "Tab") return;
+        const controls = [
+          ...event.currentTarget.querySelectorAll<HTMLElement>(
+            'button:not([disabled]), a[href], input:not([disabled]), select:not([disabled]), textarea:not([disabled]), [tabindex]:not([tabindex="-1"])'
+          ),
+        ].filter((element) => element.tabIndex >= 0 && element.getClientRects().length > 0);
+        const first = controls[0];
+        const last = controls.at(-1);
+        if (!first || !last) {
+          event.preventDefault();
+          headingRef.current?.focus();
+        } else {
+          // WebKit may omit buttons from its platform Tab order. Cycle the
+          // available dialog controls consistently instead of escaping to chrome.
+          event.preventDefault();
+          const index = controls.indexOf(document.activeElement as HTMLElement);
+          const next = event.shiftKey
+            ? index <= 0
+              ? controls.length - 1
+              : index - 1
+            : (index + 1) % controls.length;
+          controls[next].focus();
+        }
       }}
       onClick={(event) => {
         if (event.target !== event.currentTarget) return;

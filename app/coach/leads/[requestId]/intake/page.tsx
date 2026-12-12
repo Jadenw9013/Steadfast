@@ -1,3 +1,4 @@
+import { intakeAnswerRevision } from "@/lib/intake/answer-revision";
 import { redirect } from "next/navigation";
 import { getCurrentDbUser } from "@/lib/auth/roles";
 import { getCoachingRequestForIntake } from "@/lib/queries/intake";
@@ -31,6 +32,7 @@ export default async function IntakePage({ params }: { params: Promise<{ request
                 prospectEmail={request.prospectEmailAddr ?? null}
                 prefillGoals={intakeAnswers?.goals ?? null}
                 existingAnswers={existingAnswers}
+                initialRevision={intakeAnswerRevision(existingAnswers)}
                 submissionId={request.formSubmission?.id ?? null}
                 submissionStatus={request.formSubmission?.status ?? null}
                 sections={sections}

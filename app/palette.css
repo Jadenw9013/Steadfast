@@ -355,9 +355,9 @@ html {
 }
 .sf-dialog {
   position: fixed;
-  inset: auto 0 0;
+  inset: auto var(--sf-safe-right) 0 var(--sf-safe-left);
   margin: 0 auto;
-  width: calc(100% - var(--sf-safe-left) - var(--sf-safe-right));
+  width: auto;
   max-width: 600px;
   max-height: calc(100dvh - var(--sf-safe-top) - 16px);
   padding: 0;
@@ -396,7 +396,7 @@ html {
     padding-right: max(24px, var(--sf-safe-right));
   }
   .sf-dialog {
-    inset: 0;
+    inset: var(--sf-safe-top) var(--sf-safe-right) var(--sf-safe-bottom) var(--sf-safe-left);
     margin: auto;
     max-height: calc(100dvh - var(--sf-safe-top) - var(--sf-safe-bottom) - 32px);
     border-radius: 20px;

@@ -63,7 +63,7 @@ export function ClientIntakeFormView({ requestId, coachName, existingAnswers, se
     }));
     async function saveNow() {
         if (timerRef.current) clearTimeout(timerRef.current);
-        try { await queue.flush(); return true; }
+        try { await queue.flush(); setSaveError(""); return true; }
         catch { setSaveError(current => current || "Your latest changes could not be saved. They are still here. Check your connection and retry."); return false; }
     }
     useEffect(() => {

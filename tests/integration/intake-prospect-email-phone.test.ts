@@ -28,6 +28,7 @@ vi.mock("@/lib/email/sendEmail", () => ({
 vi.mock("next/cache", () => ({ revalidatePath: vi.fn() }));
 
 import { db } from "@/lib/db";
+import { intakeAnswerRevision } from "@/lib/intake/answer-revision";
 import { sendEmail } from "@/lib/email/sendEmail";
 import { sendIntakePacket, sendFormsForSignature, resendFormsLink } from "@/app/actions/intake";
 
@@ -126,7 +127,7 @@ suite("T-980: intake prospect email never resolves by phone substring", () => {
       data: { coachingRequestId: lead.id, answers: {}, status: "READY_TO_SEND" },
     });
 
-    const result = await sendFormsForSignature({ requestId: lead.id });
+    const result = await sendFormsForSignature({ requestId: lead.id, expectedRevision: intakeAnswerRevision({}) });
 
     await expectFailedClosed(lead.id, stranger.email!, result);
   });

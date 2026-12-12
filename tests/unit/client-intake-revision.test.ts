@@ -14,8 +14,17 @@ vi.mock("@/lib/email/sendEmail", () => ({ sendEmail: vi.fn() }));
 vi.mock("@/lib/intake/token-submission", () => ({ submitTokenIntake: vi.fn() }));
 vi.mock("@/lib/storage/cleanup-outbox", () => ({ enqueueStorageCleanup: vi.fn() }));
 vi.mock("@/lib/observability/report", () => ({ reportServerError: vi.fn() }));
-import { saveClientIntakeDraft } from "@/app/actions/intake";
-import { intakeAnswerRevision } from "@/lib/intake/answer-revision";
+import {
+  saveClientIntakeDraft,
+  saveIntakeDraft,
+  markIntakeReadyToSend,
+  sendFormsForSignature,
+} from "@/app/actions/intake";
+import {
+  intakeAnswerRevision,
+  clientVisibleIntakeAnswers,
+  mergeClientIntakeAnswers,
+} from "@/lib/intake/answer-revision";
 
 beforeEach(() => {
   vi.clearAllMocks();
@@ -115,5 +124,26 @@ describe("intake server optimistic concurrency", () => {
         expectedRevision: intakeAnswerRevision(null),
       })
     ).resolves.toMatchObject({ success: true });
+  });
+  it("requires a revision for every shared draft lifecycle action", async () => {
+    for (const action of [saveIntakeDraft, markIntakeReadyToSend, sendFormsForSignature]) {
+      await expect(action({ requestId: "request", answers: {} } as never)).rejects.toThrow(
+        "Please check your answers."
+      );
+    }
+    expect(mocks.transaction).not.toHaveBeenCalled();
+  });
+  it("client props exclude private notes and client writes cannot replace or remove them", () => {
+    const stored = { sections: [], _coachNotes: "private coaching note", _savedAt: 1 };
+    const visible = clientVisibleIntakeAnswers(stored);
+    expect(visible).toEqual({ sections: [], _savedAt: 1 });
+    expect(stored._coachNotes).toBe("private coaching note");
+    expect(mergeClientIntakeAnswers(stored, { sections: [], _coachNotes: "forged" })).toEqual({
+      sections: [],
+      _coachNotes: "private coaching note",
+    });
+    expect(mergeClientIntakeAnswers(null, { sections: [], _coachNotes: "forged" })).toEqual({
+      sections: [],
+    });
   });
 });

@@ -33,7 +33,8 @@
     "prisma:replay": "bash scripts/replay-prisma-migrations.sh",
     "type-check": "tsc --noEmit",
     "format": "prettier --write \"**/*.{ts,tsx,json,css,md}\" --ignore-path .gitignore",
-    "format:check": "prettier --check \"**/*.{ts,tsx,json,css,md}\" --ignore-path .gitignore"
+    "format:check": "prettier --check \"**/*.{ts,tsx,json,css,md}\" --ignore-path .gitignore",
+    "test:mobile": "playwright test --config=playwright.mobile.config.ts"
   },
   "dependencies": {
     "@anthropic-ai/sdk": "0.126.0",

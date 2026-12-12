@@ -92,3 +92,7 @@ graphify-out/
 tatus
 "([{],+"
 .playwright-mcp/
+
+# Isolated mobile regression artifacts
+mobile-test-report/
+mobile-test-results/

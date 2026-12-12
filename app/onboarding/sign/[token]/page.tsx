@@ -1,4 +1,5 @@
 import { getCoachingRequestByToken } from "@/lib/queries/signature";
+import { clientVisibleIntakeAnswers } from "@/lib/intake/answer-revision";
 import { SignaturePage } from "./signature-page";
 
 export default async function SignRoute({ params }: { params: Promise<{ token: string }> }) {
@@ -31,7 +32,7 @@ export default async function SignRoute({ params }: { params: Promise<{ token: s
                 token={token}
                 prospectName={request.prospectName}
                 coachName={coachName}
-                answers={answers}
+                answers={clientVisibleIntakeAnswers(answers) ?? {}}
                 prospectHasAccount={!!request.prospectId}
             />
         </div>

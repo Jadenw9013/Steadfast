@@ -40,6 +40,8 @@ export function AiRunProgressTracker({
   const age = now === null ? null : runAgeSeconds(run.createdAt, now);
   const delayed = working && age !== null && age >= 120;
   const retry = run.status === "RETRY_WAIT";
+  const attention = retry || delayed || run.status === "FAILED";
+  const finished = run.status === "COMPLETED";
   const title = retry
     ? "Waiting to retry"
     : delayed
@@ -58,13 +60,42 @@ export function AiRunProgressTracker({
   return (
     <section
       aria-label="Plan preparation status"
-      className="space-y-3 rounded-2xl border border-white/10 bg-zinc-900/70 p-4 sm:p-5"
+      className={`space-y-3 rounded-2xl border bg-zinc-900/80 p-4 sm:p-5 ${attention ? "border-amber-400/20" : finished ? "border-emerald-400/20" : "border-blue-400/20"}`}
     >
       <div className="flex items-center gap-3">
         <span
           aria-hidden="true"
-          className={`h-2.5 w-2.5 shrink-0 rounded-full ${retry || delayed || run.status === "FAILED" ? "bg-amber-400" : "bg-blue-400"} ${working && !delayed ? "motion-safe:animate-pulse" : ""}`}
-        />
+          className={`flex h-10 w-10 shrink-0 items-center justify-center rounded-xl ${attention ? "bg-amber-400/10 text-amber-300" : finished ? "bg-emerald-400/10 text-emerald-300" : "bg-blue-400/10 text-blue-300"}`}
+        >
+          <svg
+            width="20"
+            height="20"
+            viewBox="0 0 24 24"
+            fill="none"
+            stroke="currentColor"
+            strokeWidth="1.8"
+            strokeLinecap="round"
+            strokeLinejoin="round"
+            className={working && !delayed ? "motion-safe:animate-pulse" : undefined}
+          >
+            {finished ? (
+              <>
+                <circle cx="12" cy="12" r="9" />
+                <path d="m8 12 3 3 5-6" />
+              </>
+            ) : attention ? (
+              <>
+                <circle cx="12" cy="12" r="9" />
+                <path d="M12 7v5m0 4h.01" />
+              </>
+            ) : (
+              <>
+                <circle cx="12" cy="12" r="9" />
+                <path d="M12 7v5l3 2" />
+              </>
+            )}
+          </svg>
+        </span>
         <h2 role="status" className="font-semibold text-zinc-100">
           {title}
         </h2>

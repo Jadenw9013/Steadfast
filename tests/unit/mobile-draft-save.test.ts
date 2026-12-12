@@ -90,7 +90,7 @@ describe("current snapshot persistence", () => {
 
 describe("message acknowledgment and polling races", () => {
   it("replaces local id then merges repeated polls into one message", () => {
-    const acked = acknowledgeMessage(
+    const acked = acknowledgeMessage<{ id: string; delivery?: "sending" | "sent" | "failed" }>(
       [{ id: "optimistic-1", delivery: "sending" as const }],
       "optimistic-1",
       "server-1"

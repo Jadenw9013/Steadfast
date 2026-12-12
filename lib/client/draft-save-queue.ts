@@ -11,6 +11,9 @@ export function createDraftSaveQueue<T>(options: {
   let revision = options.revision;
   let flight: Promise<void> | null = null;
   return {
+    get revision() {
+      return revision;
+    },
     get dirty() {
       return version !== savedVersion;
     },

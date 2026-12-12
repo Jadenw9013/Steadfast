@@ -1,6 +1,7 @@
 "use server";
 
-import { intakeAnswerRevision } from "@/lib/intake/answer-revision";
+import { intakeAnswerRevision, mergeClientIntakeAnswers } from "@/lib/intake/answer-revision";
+import type { Prisma } from "@/app/generated/prisma/client";
 import { z } from "zod";
 import { db } from "@/lib/db";
 import { revalidatePath } from "next/cache";
@@ -56,77 +57,96 @@ async function resolveProspectEmail(request: {
     return email;
 }
 
+const draftRevisionSchema = z.object({
+    requestId: z.string().min(1),
+    expectedRevision: z.string().regex(/^[a-f0-9]{64}$/),
+});
+const draftWriteSchema = draftRevisionSchema.extend({ answers: z.record(z.string(), z.unknown()) });
+
+async function lockSharedIntake(tx: Prisma.TransactionClient, requestId: string) {
+    // Every draft writer and lifecycle transition takes locks in this order.
+    // The parent lock also serializes first creation when no submission exists.
+    await tx.$queryRaw`SELECT "id" FROM "CoachingRequest" WHERE "id" = ${requestId} FOR UPDATE`;
+    const request = await tx.coachingRequest.findUnique({
+        where: { id: requestId },
+        select: { id: true, prospectId: true, prospectEmail: true, coachProfileId: true },
+    });
+    if (!request) throw new Error("Request not found");
+    return request;
+}
+
+async function lockedSubmission(tx: Prisma.TransactionClient, requestId: string) {
+    await tx.$queryRaw`SELECT "id" FROM "ClientFormSubmission" WHERE "coachingRequestId" = ${requestId} FOR UPDATE`;
+    return tx.clientFormSubmission.findUnique({
+        where: { coachingRequestId: requestId },
+        select: { id: true, answers: true, status: true },
+    });
+}
+
+async function requireDraftCoach(tx: Prisma.TransactionClient, coachProfileId: string, userId: string) {
+    const profile = await tx.coachProfile.findUnique({ where: { userId }, select: { id: true } });
+    if (profile?.id !== coachProfileId) throw new Error("Unauthorized");
+}
+
 export async function saveIntakeDraft(input: {
     requestId: string;
     answers: Record<string, unknown>;
+    expectedRevision: string;
 }) {
+    const parsed = draftWriteSchema.safeParse(input);
+    if (!parsed.success) throw new Error("Please check your answers.");
     const { getCurrentDbUser } = await import("@/lib/auth/roles");
     const user = await getCurrentDbUser();
     if (!user.isCoach) throw new Error("Unauthorized");
-
-    // adapter-pg safe: select only non-Json fields for auth check
-    const request = await db.coachingRequest.findUnique({
-        where: { id: input.requestId },
-        select: { id: true, coachProfileId: true },
+    const { requestId, answers, expectedRevision } = parsed.data;
+    return db.$transaction(async (tx) => {
+        const request = await lockSharedIntake(tx, requestId);
+        await requireDraftCoach(tx, request.coachProfileId, user.id);
+        const current = await lockedSubmission(tx, requestId);
+        if (expectedRevision !== intakeAnswerRevision(current?.answers)) {
+            return { success: false as const, code: "STALE_DRAFT" as const };
+        }
+        if (current?.status === "SENT" || current?.status === "SIGNED") {
+            return { success: false as const, code: "DRAFT_CLOSED" as const };
+        }
+        const submission = await tx.clientFormSubmission.upsert({
+            where: { coachingRequestId: requestId },
+            create: { coachingRequestId: requestId, answers: JSON.parse(JSON.stringify(answers)), status: "DRAFT" },
+            update: { answers: JSON.parse(JSON.stringify(answers)), status: "DRAFT", completedAt: null },
+            select: { id: true, answers: true },
+        });
+        return { success: true as const, submissionId: submission.id, revision: intakeAnswerRevision(submission.answers) };
     });
-    if (!request) throw new Error("Request not found");
-    const profileId = await getCoachProfileId(user.id);
-    if (request.coachProfileId !== profileId) throw new Error("Request not found");
-
-    const submission = await db.clientFormSubmission.upsert({
-        where: { coachingRequestId: input.requestId },
-        create: {
-            coachingRequestId: input.requestId,
-            answers: input.answers as Record<string, string>,
-            status: "DRAFT",
-        },
-        update: {
-            answers: input.answers as Record<string, string>,
-        },
-    });
-
-    return { success: true, submissionId: submission.id };
 }
 
-/**
- * Client-side: let the prospect/client save their intake answers
- * to the same shared workspace (ClientFormSubmission).
- */
+/** Client answers share a revision with the coach, but cannot read or change private coach notes. */
 export async function saveClientIntakeDraft(input: {
     requestId: string;
     answers: Record<string, unknown>;
     expectedRevision: string;
 }) {
-    const parsed = z.object({
-        requestId: z.string().min(1),
-        answers: z.record(z.string(), z.unknown()),
-        expectedRevision: z.string().regex(/^[a-f0-9]{64}$/),
-    }).safeParse(input);
+    const parsed = draftWriteSchema.safeParse(input);
     if (!parsed.success) throw new Error("Please check your answers.");
     const { getCurrentDbUser } = await import("@/lib/auth/roles");
     const user = await getCurrentDbUser();
     const { requestId, answers, expectedRevision } = parsed.data;
     return db.$transaction(async (tx) => {
-        // Lock the parent for first creation and the submission for existing writes.
-        // A digest is concurrency control only; ownership is always checked here.
-        await tx.$queryRaw`SELECT "id" FROM "CoachingRequest" WHERE "id" = ${requestId} FOR UPDATE`;
-        const request = await tx.coachingRequest.findUnique({
-            where: { id: requestId },
-            select: { id: true, prospectId: true, prospectEmail: true },
-        });
-        if (!request) throw new Error("Request not found");
+        const request = await lockSharedIntake(tx, requestId);
         const isOwner = request.prospectId === user.id ||
             Boolean(request.prospectEmail && user.email && request.prospectEmail.toLowerCase() === user.email.toLowerCase());
         if (!isOwner) throw new Error("Unauthorized");
-        await tx.$queryRaw`SELECT "id" FROM "ClientFormSubmission" WHERE "coachingRequestId" = ${requestId} FOR UPDATE`;
-        const current = await tx.clientFormSubmission.findUnique({ where: { coachingRequestId: requestId }, select: { answers: true } });
+        const current = await lockedSubmission(tx, requestId);
         if (expectedRevision !== intakeAnswerRevision(current?.answers)) {
             return { success: false as const, code: "STALE_DRAFT" as const };
         }
+        if (current?.status === "SENT" || current?.status === "SIGNED") {
+            return { success: false as const, code: "DRAFT_CLOSED" as const };
+        }
+        const merged = mergeClientIntakeAnswers(current?.answers, answers);
         const submission = await tx.clientFormSubmission.upsert({
             where: { coachingRequestId: requestId },
-            create: { coachingRequestId: requestId, answers: JSON.parse(JSON.stringify(answers)), status: "DRAFT" },
-            update: { answers: JSON.parse(JSON.stringify(answers)) },
+            create: { coachingRequestId: requestId, answers: JSON.parse(JSON.stringify(merged)), status: "DRAFT" },
+            update: { answers: JSON.parse(JSON.stringify(merged)), status: "DRAFT", completedAt: null },
             select: { id: true, answers: true },
         });
         return { success: true as const, submissionId: submission.id, revision: intakeAnswerRevision(submission.answers) };
@@ -135,120 +155,110 @@ export async function saveClientIntakeDraft(input: {
 
 export async function markIntakeReadyToSend(input: {
     requestId: string;
-    coachNotes?: string;
+    expectedRevision: string;
 }) {
+    const parsed = draftRevisionSchema.safeParse(input);
+    if (!parsed.success) throw new Error("Please check your answers.");
     const { getCurrentDbUser } = await import("@/lib/auth/roles");
     const user = await getCurrentDbUser();
     if (!user.isCoach) throw new Error("Unauthorized");
-
-    // adapter-pg safe: separate queries
-    const request = await db.coachingRequest.findUnique({
-        where: { id: input.requestId },
-        select: { id: true, coachProfileId: true },
-    });
-    if (!request) throw new Error("Request not found");
-    const profileId = await getCoachProfileId(user.id);
-    if (request.coachProfileId !== profileId) throw new Error("Request not found");
-
-    const formSubmission = await db.clientFormSubmission.findUnique({
-        where: { coachingRequestId: input.requestId },
-    });
-    if (!formSubmission) throw new Error("No intake form exists for this lead.");
-
-    const answers = formSubmission.answers as Record<string, unknown>;
-
-    // Dynamic validation — load coach's template to find required questions
-    const template = await db.intakeFormTemplate.findUnique({ where: { coachId: user.id } });
-    if (template) {
-        const sections = template.sections as unknown as { questions: { id: string; label: string; required: boolean }[] }[];
-        const missingFields: string[] = [];
-        const storedAnswers = (answers as { sections?: { answers: { questionId: string; value: string }[] }[] })?.sections;
-        const flatAnswers = new Map<string, string>();
-        if (storedAnswers) {
-            for (const sec of storedAnswers) {
-                for (const a of sec.answers) flatAnswers.set(a.questionId, a.value);
-            }
+    const { requestId, expectedRevision } = parsed.data;
+    return db.$transaction(async (tx) => {
+        const request = await lockSharedIntake(tx, requestId);
+        await requireDraftCoach(tx, request.coachProfileId, user.id);
+        const formSubmission = await lockedSubmission(tx, requestId);
+        if (!formSubmission) throw new Error("No intake form exists for this lead.");
+        if (expectedRevision !== intakeAnswerRevision(formSubmission.answers)) {
+            return { success: false as const, code: "STALE_DRAFT" as const };
         }
-        for (const sec of sections) {
-            for (const q of sec.questions) {
-                if (q.required && !flatAnswers.get(q.id)?.trim()) {
-                    missingFields.push(q.label);
+        if (formSubmission.status === "SENT" || formSubmission.status === "SIGNED") {
+            return { success: false as const, code: "DRAFT_CLOSED" as const };
+        }
+        const answers = formSubmission.answers as Record<string, unknown>;
+        const template = await tx.intakeFormTemplate.findUnique({ where: { coachId: user.id } });
+        if (template) {
+            const sections = template.sections as unknown as { questions: { id: string; label: string; required: boolean }[] }[];
+            const missingFields: string[] = [];
+            const storedAnswers = (answers as { sections?: { answers: { questionId: string; value: string }[] }[] })?.sections;
+            const flatAnswers = new Map<string, string>();
+            if (storedAnswers) {
+                for (const sec of storedAnswers) {
+                    for (const a of sec.answers) flatAnswers.set(a.questionId, a.value);
                 }
             }
+            for (const sec of sections) {
+                for (const q of sec.questions) {
+                    if (q.required && !flatAnswers.get(q.id)?.trim()) missingFields.push(q.label);
+                }
+            }
+            if (missingFields.length > 0) return { success: false as const, missingFields };
         }
-        if (missingFields.length > 0) return { success: false, missingFields };
-    }
-
-    await db.clientFormSubmission.update({
-        where: { coachingRequestId: input.requestId },
-        data: {
-            status: "READY_TO_SEND",
-            completedAt: new Date(),
-            answers: { ...answers, _coachNotes: input.coachNotes ?? "" },
-        },
+        // Validate and mark the exact persisted snapshot; never rewrite answers
+        // from a stale read, and never trust a new notes payload at this boundary.
+        await tx.clientFormSubmission.update({
+            where: { coachingRequestId: requestId },
+            data: { status: "READY_TO_SEND", completedAt: new Date() },
+        });
+        return { success: true as const, revision: expectedRevision };
     });
-
-    return { success: true };
 }
 
 export async function sendFormsForSignature(input: {
     requestId: string;
+    expectedRevision: string;
 }) {
+    const parsed = draftRevisionSchema.safeParse(input);
+    if (!parsed.success) throw new Error("Please check your answers.");
     const { getCurrentDbUser } = await import("@/lib/auth/roles");
     const user = await getCurrentDbUser();
     if (!user.isCoach) throw new Error("Unauthorized");
+    const { requestId, expectedRevision } = parsed.data;
 
-    // adapter-pg safe: separate queries
     const request = await db.coachingRequest.findUnique({
-        where: { id: input.requestId },
+        where: { id: requestId },
         select: { id: true, coachProfileId: true, consultationStage: true, prospectName: true, prospectEmail: true, prospectPhone: true, prospectEmailAddr: true, prospectId: true },
     });
     if (!request) throw new Error("Request not found");
     const profileId = await getCoachProfileId(user.id);
     if (request.coachProfileId !== profileId) throw new Error("Request not found");
-
-    const formSubmission = await db.clientFormSubmission.findUnique({
-        where: { coachingRequestId: input.requestId },
-        select: { id: true, status: true },
-    });
-    if (!formSubmission || formSubmission.status !== "READY_TO_SEND") {
-        return { success: false, message: "Intake form is not ready to send. Complete all required fields first." };
-    }
-
     const prospectEmail = await resolveProspectEmail(request);
     if (!prospectEmail) {
-        return { success: false, message: "No email on file. Update the lead with the prospect's email before sending." };
+        return { success: false as const, message: "No email on file. Update the lead with the prospect's email before sending." };
     }
-
     const token = crypto.randomUUID();
-    const expiresAt = new Date(Date.now() + 7 * 24 * 60 * 60 * 1000); // 7 days
-
-    await db.coachingRequest.update({
-        where: { id: input.requestId },
-        data: {
-            formsToken: token,
-            formsTokenExpiresAt: expiresAt,
-            formsSentAt: new Date(),
-            consultationStage: "FORMS_SENT",
-        },
+    const expiresAt = new Date(Date.now() + 7 * 24 * 60 * 60 * 1000);
+    const prepared = await db.$transaction(async (tx) => {
+        const locked = await lockSharedIntake(tx, requestId);
+        await requireDraftCoach(tx, locked.coachProfileId, user.id);
+        const current = await lockedSubmission(tx, requestId);
+        if (!current || expectedRevision !== intakeAnswerRevision(current.answers)) {
+            return { success: false as const, message: "These answers changed. Reload and review the latest answers before sending." };
+        }
+        if (current.status !== "READY_TO_SEND") {
+            return { success: false as const, message: "Intake form is not ready to send. Review the current answers first." };
+        }
+        await tx.coachingRequest.update({
+            where: { id: requestId },
+            data: { formsToken: token, formsTokenExpiresAt: expiresAt, formsSentAt: new Date(), consultationStage: "FORMS_SENT" },
+        });
+        await tx.clientFormSubmission.update({
+            where: { coachingRequestId: requestId },
+            data: { status: "SENT" },
+        });
+        return { success: true as const };
     });
-
-    await db.clientFormSubmission.update({
-        where: { coachingRequestId: input.requestId },
-        data: { status: "SENT" },
-    });
+    if (!prepared.success) return prepared;
 
     // Send email
     try {
-        const appUrl = process.env.APP_URL || process.env.NEXT_PUBLIC_APP_URL || "";
         const { formsForSignatureEmail } = await import("@/lib/email/templates");
-        const signLink = `${appUrl}/onboarding/sign/${token}`;
+        const signLink = `/onboarding/sign/${token}`;
         const emailContent = formsForSignatureEmail(request.prospectName, user.firstName || "Your coach", signLink);
         await sendEmail({ to: prospectEmail, ...emailContent });
     } catch { /* email failure must not block */ }
 
     revalidatePath("/coach/leads");
-    return { success: true, email: prospectEmail };
+    return { success: true as const, email: prospectEmail };
 }
 
 export async function sendIntakePacket(input: {
@@ -314,9 +324,8 @@ export async function sendIntakePacket(input: {
     });
 
     try {
-        const appUrl = process.env.APP_URL || process.env.NEXT_PUBLIC_APP_URL || "";
         const { intakePacketSentEmail } = await import("@/lib/email/templates");
-        const intakeUrl = `${appUrl}/onboarding/intake/${token}`;
+        const intakeUrl = `/onboarding/intake/${token}`;
         const emailContent = intakePacketSentEmail(request.prospectName, user.firstName || "Your coach", intakeUrl, input.documentIds.length);
         const delivery = await sendEmail({ to: prospectEmail, ...emailContent });
         if (!delivery.success) return { success: false, message: "The intake was saved, but the email could not be sent. Please try sending again." };
@@ -336,9 +345,8 @@ export async function submitIntakePacket(input: {
     const result = await submitTokenIntake(input);
     if (!result.success) return result;
     try {
-        const appUrl = process.env.APP_URL || process.env.NEXT_PUBLIC_APP_URL || "";
         const { intakeSubmittedNotificationEmail } = await import("@/lib/email/templates");
-        const reviewUrl = `${appUrl}/coach/leads/${result.notification.requestId}/review`;
+        const reviewUrl = `/coach/leads/${result.notification.requestId}/review`;
         const emailContent = intakeSubmittedNotificationEmail(result.notification.prospectName, reviewUrl);
         await sendEmail({ to: result.notification.coachEmail, ...emailContent });
     } catch { /* email failure must not block */ }
@@ -425,9 +433,8 @@ export async function resendFormsLink(input: { requestId: string }) {
     });
 
     try {
-        const appUrl = process.env.APP_URL || process.env.NEXT_PUBLIC_APP_URL || "";
         const { formsForSignatureEmail } = await import("@/lib/email/templates");
-        const signLink = `${appUrl}/onboarding/sign/${token}`;
+        const signLink = `/onboarding/sign/${token}`;
         const emailContent = formsForSignatureEmail(request.prospectName, user.firstName || "Your coach", signLink);
         await sendEmail({ to: prospectEmail, ...emailContent });
     } catch { /* email failure must not block */ }

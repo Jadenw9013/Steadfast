@@ -222,7 +222,7 @@ export function MessageThread({
       setRemovedIds(prev => new Set(prev).add(messageId));
       setLiveMessages(prev => prev.filter(m => m.id !== messageId));
       router.refresh();
-    } catch { setError("Message was not removed. It may still be visible to your coach or client. Check your connection and try Unsend again."); }
+    } catch { setError("Removal could not be confirmed. The message may still be visible to your coach or client. Check your connection and try Unsend again."); }
     finally { clearTimeout(deadline); setDeletingIds(prev => { const next = new Set(prev); next.delete(messageId); return next; }); }
   }, [deletingIds, router]);
 

@@ -10,6 +10,27 @@ import { button, primary, fieldClass } from "./controls";
 
 import { createLatestRead, workspaceCanAdvance, postCoachJson } from "./async-state";
 import { AiRunProgressTracker } from "./run-progress";
+const RUN_KIND_LABELS: Record<string, string> = {
+  INITIAL: "Initial plan",
+  WEEKLY_REVIEW: "Weekly review",
+  REPRESENTATION: "Presentation update",
+};
+const RUN_STATUS_LABELS: Record<string, string> = {
+  QUEUED: "Waiting to start",
+  RUNNING: "Preparing",
+  RETRY_WAIT: "Waiting to retry",
+  FAILED: "Did not finish",
+  CANCELED: "Canceled",
+  COMPLETED: "Finished",
+};
+const PROPOSAL_STATUS_LABELS: Record<string, string> = {
+  READY: "Ready to review",
+  STALE: "Needs a fresh review",
+  PENDING_FINALIZATION: "Ready for safety checks",
+  HOLD: "On hold",
+  PAUSE_REFER: "Paused",
+  FOCUSED_CLARIFICATION: "More information needed",
+};
 const DOMAIN_LABELS = { NUTRITION: "Nutrition", STRENGTH: "Strength training", CARDIO: "Cardio" };
 
 export function AiCoachExperience({
@@ -20,6 +41,22 @@ export function AiCoachExperience({
   path?: string[];
 }) {
   const [view, setView] = useState(initial);
+  const screen = path[0] ?? "home";
+  const navigationRef = useRef<HTMLElement | null>(null);
+  useEffect(() => {
+    const navigation = navigationRef.current;
+    const active = navigation?.querySelector<HTMLElement>('[aria-current="page"]');
+    if (!navigation || !active) return;
+    const outer = navigation.getBoundingClientRect();
+    const item = active.getBoundingClientRect();
+    const offset =
+      item.left < outer.left
+        ? item.left - outer.left - 4
+        : item.right > outer.right
+          ? item.right - outer.right + 4
+          : 0;
+    navigation.scrollBy({ left: offset, behavior: "instant" });
+  }, [screen]);
   const [busy, setBusy] = useState(false);
   const [message, setMessage] = useState("");
   const [error, setError] = useState("");
@@ -178,7 +215,6 @@ export function AiCoachExperience({
       expectedProfileRevision: view.profileRevision,
       ...input,
     });
-  const screen = path[0] ?? "home";
   if (identityChanged)
     return (
       <section role="alert" className="space-y-4 p-5">
@@ -263,13 +299,17 @@ export function AiCoachExperience({
             sessions: "Record your activity",
           }[screen] ?? "Your coaching plan"}
         </h1>
-        <p className="mt-3 text-zinc-400">
+        <p className="mt-3 text-sm leading-relaxed text-zinc-400">
           {liveDisclosure
             ? liveDisclosure.summary
             : "This test experience uses synthetic policies and content. It is not a real health or exercise recommendation, and it is not monitored continuously."}
         </p>
       </header>
-      <nav aria-label="AI coaching" className="flex flex-wrap gap-2">
+      <nav
+        ref={navigationRef}
+        aria-label="AI coaching"
+        className="flex w-full min-w-0 gap-1.5 overflow-x-auto overscroll-x-contain px-1 py-1 [scrollbar-width:none] [&::-webkit-scrollbar]:hidden"
+      >
         {[
           ["home", "Overview"],
           ["intake", "Intake"],
@@ -280,7 +320,7 @@ export function AiCoachExperience({
           <Link
             key={href}
             aria-current={screen === href ? "page" : undefined}
-            className={`${button} inline-flex items-center ${screen === href ? "border-blue-500 bg-blue-500/10 text-blue-200" : ""}`}
+            className={`inline-flex min-h-12 shrink-0 items-center whitespace-nowrap rounded-xl border px-3 py-2 text-sm font-medium transition-colors focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-blue-400 active:bg-white/15 ${screen === href ? "border-blue-500/40 bg-blue-500/10 text-blue-200" : "border-transparent text-zinc-400 hover:bg-white/5 hover:text-zinc-100"}`}
             href={href === "home" ? "/client/ai-coach" : `/client/ai-coach/${href}`}
           >
             {label}
@@ -567,7 +607,8 @@ export function AiCoachExperience({
           {view.runs.slice(0, 3).map((run) => (
             <div key={run.id} className="rounded-xl border border-white/10 p-4">
               <p className="text-zinc-100">
-                {run.kind.replaceAll("_", " ")} · {run.status.replaceAll("_", " ")}
+                {RUN_KIND_LABELS[run.kind] ?? "Plan preparation"} ·{" "}
+                {RUN_STATUS_LABELS[run.status] ?? "Status unavailable"}
               </p>
               {run.failureMessage && <p className="mt-2 text-zinc-400">{run.failureMessage}</p>}
               {run.status === "FAILED" && (
@@ -593,15 +634,7 @@ export function AiCoachExperience({
               href={`/client/ai-coach/proposals/${p.id}`}
             >
               <span>Plan proposal</span>
-              <span>
-                {p.status === "READY"
-                  ? "Ready to review"
-                  : p.status === "STALE"
-                    ? "Needs a fresh review"
-                    : p.status === "PENDING_FINALIZATION"
-                      ? "Ready for safety checks"
-                      : p.status.replaceAll("_", " ").toLowerCase()}
-              </span>
+              <span>{PROPOSAL_STATUS_LABELS[p.status] ?? "Status unavailable"}</span>
             </Link>
           ))}
         </section>
