@@ -1,6 +1,6 @@
 "use client";
 
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import {
   allergenDeclarationsSchema,
   dietaryPatternSchema,
@@ -223,7 +223,11 @@ const SESSION_OPTIONS = [
 ] satisfies { value: SessionLengthChoice; label: string; description: string }[];
 
 const DIETARY_OPTIONS = [
-  { value: "BALANCED", label: "Balanced", description: "Whole-food carbs, lean proteins, healthy fats" },
+  {
+    value: "BALANCED",
+    label: "Balanced",
+    description: "Whole-food carbs, lean proteins, healthy fats",
+  },
   {
     value: "HIGH_PROTEIN",
     label: "High Protein",
@@ -367,9 +371,7 @@ function dietaryStyleFromSeed(seed: Answers): DietaryStyleChoice | undefined {
   return undefined;
 }
 
-function allergenChoiceFor(
-  item: AllergenDeclaration
-): Exclude<AllergenChoice, "NONE"> | undefined {
+function allergenChoiceFor(item: AllergenDeclaration): Exclude<AllergenChoice, "NONE"> | undefined {
   if (item.category === "MILK") return "DAIRY";
   if (item.category === "TREE_NUT") return "TREE_NUTS";
   if (item.category === "PEANUT") return "PEANUTS";
@@ -468,7 +470,10 @@ function legacyDietaryRestrictionsFromSeed(seed: Answers): string[] {
  * token has no v2 representation and can only be removed.
  */
 export function mandatoryPatternForLegacyRestriction(token: string): DietaryPattern | undefined {
-  const normalized = token.trim().toUpperCase().replace(/[\s-]+/g, "_");
+  const normalized = token
+    .trim()
+    .toUpperCase()
+    .replace(/[\s-]+/g, "_");
   const pattern =
     normalized === "VEGAN"
       ? "VEGAN"
@@ -783,7 +788,10 @@ export function mapSelectionsToAnswers(selections: IntakeSelections): Answers {
     dislikes: selections.dislikes ?? [],
     cuisinePreferences: selections.cuisinePreferences ?? [],
     allergenDeclarations: buildAllergenDeclarations(selections),
-    dietaryPattern: mappedDietaryPattern(selections.dietaryStyle, selections.retainedDietaryPattern),
+    dietaryPattern: mappedDietaryPattern(
+      selections.dietaryStyle,
+      selections.retainedDietaryPattern
+    ),
   };
 }
 
@@ -913,9 +921,7 @@ export function firstIncompleteIntakeStage(
  * 422 ("Complete the safety questions first.") with no way to satisfy it from
  * the UI.
  */
-export function deriveNeedsSafetyDisclosure(view: {
-  safetyDisclosureCompleted: boolean;
-}): boolean {
+export function deriveNeedsSafetyDisclosure(view: { safetyDisclosureCompleted: boolean }): boolean {
   return !view.safetyDisclosureCompleted;
 }
 
@@ -1037,7 +1043,9 @@ function ChoicePills({
               <span>
                 <span className="font-medium">{option.label}</span>
                 {option.description && (
-                  <span className="ml-1.5 text-xs opacity-75 font-normal">· {option.description}</span>
+                  <span className="ml-1.5 text-xs opacity-75 font-normal">
+                    · {option.description}
+                  </span>
                 )}
               </span>
             </button>
@@ -1093,6 +1101,55 @@ export function IntakeWizard({
   const [safetyAnswers, setSafetyAnswers] = useState<SafetyAnswers>({});
   const [showSafetyDetails, setShowSafetyDetails] = useState(false);
   const [issueStage, setIssueStage] = useState<number | null>(null);
+  const rootRef = useRef<HTMLDivElement>(null);
+  const allowLeave = useRef(false);
+  const [savedSignature, setSavedSignature] = useState(() =>
+    JSON.stringify({ selections: createIntakeSelections(seed), safetyAnswers: {} })
+  );
+  const currentSignature = JSON.stringify({ selections, safetyAnswers });
+  const dirty = currentSignature !== savedSignature;
+  useEffect(() => {
+    const heading = rootRef.current?.querySelector<HTMLElement>("section h2");
+    heading?.focus({ preventScroll: true });
+    heading?.scrollIntoView({ block: "start", behavior: "instant" });
+  }, [stage]);
+  useEffect(() => {
+    const beforeUnload = (event: BeforeUnloadEvent) => {
+      if (allowLeave.current || (!dirty && !busy)) return;
+      event.preventDefault();
+      event.returnValue = "";
+    };
+    const guardLink = (event: MouseEvent) => {
+      const link = (event.target as HTMLElement)?.closest<HTMLAnchorElement>("a[href]");
+      if (
+        !link ||
+        link.target === "_blank" ||
+        event.metaKey ||
+        event.ctrlKey ||
+        event.shiftKey ||
+        event.altKey ||
+        allowLeave.current ||
+        (!dirty && !busy)
+      )
+        return;
+      if (
+        !window.confirm(
+          busy
+            ? "Your answers are still being saved. Leave this page?"
+            : "You have unsaved answers. Leave without saving? Continue saves the current step."
+        )
+      ) {
+        event.preventDefault();
+        event.stopImmediatePropagation();
+      }
+    };
+    window.addEventListener("beforeunload", beforeUnload);
+    document.addEventListener("click", guardLink, true);
+    return () => {
+      window.removeEventListener("beforeunload", beforeUnload);
+      document.removeEventListener("click", guardLink, true);
+    };
+  }, [dirty, busy]);
   const needsSafetyDisclosure = deriveNeedsSafetyDisclosure(view);
   // A second pass over an already-confirmed intake is the case that silently
   // restricted the account (S-19 dead end 1): a changed allergen declaration
@@ -1130,6 +1187,7 @@ export function IntakeWizard({
   async function advance(next: number, keys: string[], saveAllergens = false) {
     if (busy) return;
     let succeeded = false;
+    const savingSignature = currentSignature;
     await act(async () => {
       if (saveAllergens)
         await command({
@@ -1139,7 +1197,10 @@ export function IntakeWizard({
       await saveFields(keys);
       succeeded = true;
     }, "Saved. You can pick up here anytime.");
-    if (succeeded) setStage(next);
+    if (succeeded) {
+      setSavedSignature(savingSignature);
+      setStage(next);
+    }
   }
 
   const currentIssues = intakeStepIssues(stage, selections, safetyAnswers, needsSafetyDisclosure);
@@ -1158,8 +1219,18 @@ export function IntakeWizard({
   const imperialHeight = centimetersToFeetAndInches(selections.heightCm);
 
   return (
-    <div className="space-y-6">
-      <div className="overflow-hidden rounded-2xl border border-white/[0.08] bg-[#0a1224]">
+    <div ref={rootRef} className="space-y-6">
+      <p role="status" className="text-sm text-zinc-400">
+        {busy
+          ? "Saving your answers…"
+          : dirty
+            ? "Unsaved changes. Continue saves this step."
+            : "Saved steps will be here when you return."}
+      </p>
+      <fieldset
+        disabled={busy}
+        className="min-w-0 overflow-hidden rounded-2xl border border-white/[0.08] bg-[#0a1224]"
+      >
         <div className="border-b border-white/[0.06] px-5 py-4 sm:px-6">
           <div className="flex items-center justify-between gap-4">
             <div>
@@ -1194,7 +1265,12 @@ export function IntakeWizard({
           <section aria-labelledby="intake-goal-heading" className="space-y-7 p-5 sm:p-6">
             <div>
               <p className="text-sm font-medium text-blue-400">Step 1</p>
-              <h2 id="intake-goal-heading" className="mt-1 text-2xl font-bold text-zinc-100">
+              <h2
+                tabIndex={-1}
+                style={{ scrollMarginTop: "6rem" }}
+                id="intake-goal-heading"
+                className="mt-1 text-2xl font-bold text-zinc-100"
+              >
                 What are we building toward?
               </h2>
               <p className="mt-2 text-sm leading-relaxed text-zinc-400">
@@ -1300,7 +1376,12 @@ export function IntakeWizard({
           <section aria-labelledby="intake-training-heading" className="space-y-7 p-5 sm:p-6">
             <div>
               <p className="text-sm font-medium text-blue-400">Step 2</p>
-              <h2 id="intake-training-heading" className="mt-1 text-2xl font-bold text-zinc-100">
+              <h2
+                tabIndex={-1}
+                style={{ scrollMarginTop: "6rem" }}
+                id="intake-training-heading"
+                className="mt-1 text-2xl font-bold text-zinc-100"
+              >
                 Set up your training week
               </h2>
               <p className="mt-2 text-sm leading-relaxed text-zinc-400">
@@ -1326,7 +1407,8 @@ export function IntakeWizard({
               <div>
                 <legend className="text-sm font-semibold text-zinc-200">Equipment setup</legend>
                 <p className="mt-0.5 text-xs text-zinc-400">
-                  The plan will select exercise variations that strictly match your equipment access.
+                  The plan will select exercise variations that strictly match your equipment
+                  access.
                 </p>
               </div>
               <div className="grid gap-3 sm:grid-cols-3">
@@ -1417,7 +1499,12 @@ export function IntakeWizard({
           <section aria-labelledby="intake-nutrition-heading" className="space-y-7 p-5 sm:p-6">
             <div>
               <p className="text-sm font-medium text-blue-400">Step 3</p>
-              <h2 id="intake-nutrition-heading" className="mt-1 text-2xl font-bold text-zinc-100">
+              <h2
+                tabIndex={-1}
+                style={{ scrollMarginTop: "6rem" }}
+                id="intake-nutrition-heading"
+                className="mt-1 text-2xl font-bold text-zinc-100"
+              >
                 Make nutrition fit your style
               </h2>
               <p className="mt-2 text-sm leading-relaxed text-zinc-400">
@@ -1547,10 +1634,14 @@ export function IntakeWizard({
                   Both tracking styles use the same saved plan data
                 </p>
                 <p className="text-blue-200/90 leading-relaxed">
-                  Every proposed meal gives precise gram and cup quantities (e.g. <strong>100 g Jasmine Rice</strong>, <strong>150 g Chicken Breast</strong>, <strong>1 cup Rolled Oats</strong>).
+                  Every proposed meal gives precise gram and cup quantities (e.g.{" "}
+                  <strong>100 g Jasmine Rice</strong>, <strong>150 g Chicken Breast</strong>,{" "}
+                  <strong>1 cup Rolled Oats</strong>).
                 </p>
                 <p className="text-zinc-300 leading-relaxed">
-                  Choose <strong>Meal Portions</strong> to follow exact food weights on your plate without logging daily macro math. Choose <strong>Exact Macros</strong> to also see your daily calorie, protein, carb, and fat targets displayed on your dashboard.
+                  Choose <strong>Meal Portions</strong> to follow exact food weights on your plate
+                  without logging daily macro math. Choose <strong>Exact Macros</strong> to also see
+                  your daily calorie, protein, carb, and fat targets displayed on your dashboard.
                 </p>
               </div>
 
@@ -1588,7 +1679,8 @@ export function IntakeWizard({
                   Allergies or foods that must be avoided
                 </legend>
                 <p className="mt-0.5 text-xs text-zinc-400">
-                  Choose every item to exclude from your meals, or choose None if you have no restrictions.
+                  Choose every item to exclude from your meals, or choose None if you have no
+                  restrictions.
                 </p>
               </div>
               {intakeAlreadyConfirmed && (
@@ -1741,7 +1833,12 @@ export function IntakeWizard({
           <section aria-labelledby="intake-stats-heading" className="space-y-7 p-5 sm:p-6">
             <div>
               <p className="text-sm font-medium text-blue-400">Step 4</p>
-              <h2 id="intake-stats-heading" className="mt-1 text-2xl font-bold text-zinc-100">
+              <h2
+                tabIndex={-1}
+                style={{ scrollMarginTop: "6rem" }}
+                id="intake-stats-heading"
+                className="mt-1 text-2xl font-bold text-zinc-100"
+              >
                 Last step: your starting stats
               </h2>
               <p className="mt-2 text-sm leading-relaxed text-zinc-400">
@@ -1900,8 +1997,8 @@ export function IntakeWizard({
                 <div>
                   <h3 className="font-semibold text-zinc-100">Quick safety check</h3>
                   <p className="mt-1 text-sm leading-relaxed text-zinc-400">
-                    These answers tell the server whether preparation can continue or must pause.
-                    Do any of the following apply to you?
+                    These answers tell the server whether preparation can continue or must pause. Do
+                    any of the following apply to you?
                   </p>
                   {/* Finding 4: every condition is visible before a one-tap No can be recorded. */}
                   <ul
@@ -2016,13 +2113,13 @@ export function IntakeWizard({
                 role="note"
                 className="rounded-xl border border-amber-500/25 bg-amber-500/[0.06] p-3 text-sm leading-relaxed text-amber-100/90"
               >
-                Your intake is already confirmed. Confirming again cancels any plan being
-                prepared, even if nothing changed.{" "}
+                Your intake is already confirmed. Confirming again cancels any plan being prepared,
+                even if nothing changed.{" "}
                 {allergiesInEarlierFormat
                   ? "Because your allergy answers were saved in an earlier format, they are also recorded as new safety information: "
                   : "If you changed your allergy answers, that is also new safety information: "}
-                nutrition recommendations are paused until an authorized Steadfast reviewer
-                reviews the change. You cannot lift that pause yourself.
+                nutrition recommendations are paused until an authorized Steadfast reviewer reviews
+                the change. You cannot lift that pause yourself.
               </p>
             )}
 
@@ -2046,6 +2143,7 @@ export function IntakeWizard({
                         redirect: () => {
                           // A hard navigation reloads the confirmed workspace instead of
                           // leaving stale wizard state mounted after the command succeeds.
+                          allowLeave.current = true;
                           // eslint-disable-next-line @next/next/no-location-assign-relative-destination
                           window.location.assign("/client/ai-coach");
                         },
@@ -2075,7 +2173,7 @@ export function IntakeWizard({
             </div>
           </section>
         )}
-      </div>
+      </fieldset>
     </div>
   );
 }

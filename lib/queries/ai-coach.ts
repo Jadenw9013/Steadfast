@@ -19,6 +19,15 @@ import { AICOACH_RUNTIME_BINDING_DEGRADED } from "@/lib/observability/events";
 import { resolveAiCoachRuntimeBinding } from "@/lib/ai-coach/runtime-binding";
 import { hasRecordedSafetyDisclosure } from "@/lib/ai-coach/safety";
 import { deriveSafetyRestriction } from "@/lib/ai-coach/safety-restriction";
+import {
+  resolveArtifactSetForClient,
+  type ReviewedArtifactSet,
+} from "@/lib/ai-coach/artifacts/repository";
+import {
+  projectPlanPresentation,
+  projectReviewedNextAction,
+} from "@/lib/ai-coach/workspace-presentation";
+import type { PlanPayload } from "@/lib/ai-coach/plan-contract";
 import { MAX_ATTEMPTS_PER_RUN } from "@/lib/ai-coach/runs";
 
 /**
@@ -66,6 +75,30 @@ export async function getAiWorkspace(clientId: string) {
       });
       binding = null;
     }
+    let displayArtifacts: ReviewedArtifactSet | null = null;
+    if (binding) {
+      try {
+        displayArtifacts = await resolveArtifactSetForClient(tx, clientId, binding.artifactRequest);
+      } catch (err) {
+        reportAnomaly(AICOACH_RUNTIME_BINDING_DEGRADED.evt, {
+          ids: { clientId },
+          context: { errorKind: err instanceof Error ? err.constructor.name : typeof err },
+          allow: AICOACH_RUNTIME_BINDING_DEGRADED.allow,
+        });
+      }
+    }
+    const presentationFor = (payload: PlanPayload) => {
+      try {
+        return projectPlanPresentation(payload, displayArtifacts);
+      } catch (err) {
+        reportAnomaly(AICOACH_RUNTIME_BINDING_DEGRADED.evt, {
+          ids: { clientId },
+          context: { errorKind: err instanceof Error ? err.constructor.name : typeof err },
+          allow: AICOACH_RUNTIME_BINDING_DEGRADED.allow,
+        });
+        return null;
+      }
+    };
     const active = profile.activePlanVersionId
       ? await tx.aiPlanVersion.findFirst({
           where: { id: profile.activePlanVersionId, clientId, acceptedAt: { not: null } },
@@ -83,9 +116,11 @@ export async function getAiWorkspace(clientId: string) {
         ? checkPolicyVersionUsable(active.policyVersion).usable
         : Boolean(
             active &&
-              binding &&
-              checkPolicyVersionUsable(active.policyVersion, binding.artifactRequest.policyArtifactKey)
-                .usable
+            binding &&
+            checkPolicyVersionUsable(
+              active.policyVersion,
+              binding.artifactRequest.policyArtifactKey
+            ).usable
           );
     const activePayload =
       active && allowed && activePolicyUsable ? validatedManagedPayload(active) : null;
@@ -145,7 +180,17 @@ export async function getAiWorkspace(clientId: string) {
       )
         ? availableSubstitutions(activePayload, confirmed.data)
         : [];
+    const permittedActivePayload = activePayload
+      ? {
+          ...activePayload,
+          nutrition: profile.nutritionPermission === "PAUSED" ? null : activePayload.nutrition,
+          meals: profile.nutritionPermission === "PAUSED" ? null : activePayload.meals,
+          strength: profile.strengthPermission === "PAUSED" ? [] : activePayload.strength,
+          cardio: profile.cardioPermission === "PAUSED" ? [] : activePayload.cardio,
+        }
+      : null;
     return {
+      workspaceKey: contentHash({ clientId }),
       substitutions,
       schemaVersion: 1 as const,
       // Capability field (T-2002/T-2024): a client newer than this backend
@@ -208,14 +253,8 @@ export async function getAiWorkspace(clientId: string) {
           ? {
               id: active.id,
               acceptedAt: active.acceptedAt!.toISOString(),
-              payload: {
-                ...activePayload,
-                nutrition:
-                  profile.nutritionPermission === "PAUSED" ? null : activePayload.nutrition,
-                meals: profile.nutritionPermission === "PAUSED" ? null : activePayload.meals,
-                strength: profile.strengthPermission === "PAUSED" ? [] : activePayload.strength,
-                cardio: profile.cardioPermission === "PAUSED" ? [] : activePayload.cardio,
-              },
+              payload: permittedActivePayload!,
+              presentation: presentationFor(permittedActivePayload!),
             }
           : null,
       proposals: await Promise.all(
@@ -300,10 +339,10 @@ export async function getAiWorkspace(clientId: string) {
               ? checkPolicyVersionUsable(candidate.policyVersion).usable
               : Boolean(
                   binding &&
-                    checkPolicyVersionUsable(
-                      candidate.policyVersion,
-                      binding.artifactRequest.policyArtifactKey
-                    ).usable
+                  checkPolicyVersionUsable(
+                    candidate.policyVersion,
+                    binding.artifactRequest.policyArtifactKey
+                  ).usable
                 );
           // T-2006 — same `automaticApproved` guard `interpretation` already
           // uses. A `providerSelection` that does not parse (or that exists
@@ -314,7 +353,10 @@ export async function getAiWorkspace(clientId: string) {
             : null;
           const explanation =
             parsedProviderSelection?.success && parsedProviderSelection.data.explanation
-              ? { text: parsedProviderSelection.data.explanation.text, kind: "MODEL_VALIDATED" as const }
+              ? {
+                  text: parsedProviderSelection.data.explanation.text,
+                  kind: "MODEL_VALIDATED" as const,
+                }
               : null;
           const clarification =
             parsedProviderSelection?.success && parsedProviderSelection.data.clarification
@@ -365,6 +407,16 @@ export async function getAiWorkspace(clientId: string) {
             id: candidate.id,
             status,
             payload,
+            presentation: payload ? presentationFor(payload) : null,
+            nextAction:
+              fresh && candidatePolicyUsable
+                ? projectReviewedNextAction(
+                    displayArtifacts,
+                    nextActionTemplateId,
+                    authoritativeGate?.artifactRefs,
+                    reasonCodes
+                  )
+                : null,
             authorization: {
               outcome,
               reasonCodes,
@@ -424,4 +476,17 @@ export async function getAiWorkspace(clientId: string) {
     };
   });
 }
-export type AiWorkspace = Awaited<ReturnType<typeof getAiWorkspace>>;
+type WorkspaceResult = Awaited<ReturnType<typeof getAiWorkspace>>;
+/** Additive presentation capabilities: older workspace fixtures/clients remain valid. */
+export type AiWorkspace = Omit<WorkspaceResult, "workspaceKey" | "activePlan" | "proposals"> & {
+  workspaceKey?: string;
+  activePlan:
+    | (Omit<NonNullable<WorkspaceResult["activePlan"]>, "presentation"> & {
+        presentation?: NonNullable<WorkspaceResult["activePlan"]>["presentation"];
+      })
+    | null;
+  proposals: (Omit<WorkspaceResult["proposals"][number], "presentation" | "nextAction"> & {
+    presentation?: WorkspaceResult["proposals"][number]["presentation"];
+    nextAction?: WorkspaceResult["proposals"][number]["nextAction"];
+  })[];
+};
